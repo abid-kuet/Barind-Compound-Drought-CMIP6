@@ -25,10 +25,10 @@ paths:
 
 mbcn:
   n_rotations: 30
-  max_delta: 2.0
-  tail_max_delta: 1.35
-  tail_quantile: 0.95
-  p_denom_floor_mm: 1.0
+  wet_thresh_mm: 0.1
+  ratio_max_trace_mm: 2.0
+  upper_cap: null
+  sensitivity_cap: 3.0
 
 cmip6:
   candidate_models:

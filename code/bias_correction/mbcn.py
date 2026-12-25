@@ -9,8 +9,8 @@ ROOT = Path(__file__).resolve().parents[2]
 VARS = ['Precipitation', 'Tmax', 'Tmin']
 IS_MULT = {'Precipitation': True, 'Tmax': False, 'Tmin': False}
 WET_THRESH = 0.1
-MAX_DELTA = 2.0
-TAIL_MAX_DELTA = 1.35
+RATIO_MAX_TRACE = 2.0
+UPPER_CAP = None  # Pure trend-preserving multiplicative QDM above RATIO_MAX_TRACE; cap=3.0 tested in sensitivity
 N_ROTATIONS = 30
 RNG_SEED = 42
 
@@ -25,63 +25,44 @@ def nonexceedance_prob(x):
     return (rankdata(x, method='average') - 0.5) / len(x)
 
 
-def qdm_precip(obs_h, mod_h, mod_p, thresh=WET_THRESH):
-    o_wet = np.sort(obs_h[obs_h >= thresh])
-    h_wet = np.sort(mod_h[mod_h >= thresh])
-    if len(o_wet) < 5 or len(h_wet) < 5:
+def qdm_precip(obs_h, mod_h, mod_p, thresh=WET_THRESH, ratio_max_trace=RATIO_MAX_TRACE, upper_cap=UPPER_CAP, seed=RNG_SEED):
+    """
+    Trend-preserving Cannon (2015) Quantile Delta Mapping (QDM) for daily precipitation:
+    - All days ranked jointly with uniform (1e-6, thresh) trace jitter below WET_THRESH,
+      preserving wet-day frequency changes and total rainfall trends.
+    - Multiplicative QDM where q_mh >= ratio_max_trace (uncapped by default, or bounded at upper_cap).
+    - Additive safeguard where q_mh < ratio_max_trace to prevent near-zero denominator blow-ups.
+    """
+    if len(obs_h) < 5 or len(mod_h) < 5 or len(mod_p) == 0:
         return mod_p.copy()
+    rng = np.random.default_rng(seed)
+    oh = np.where(obs_h < thresh, rng.uniform(1e-6, thresh, len(obs_h)), obs_h)
+    mh = np.where(mod_h < thresh, rng.uniform(1e-6, thresh, len(mod_h)), mod_h)
+    mp = np.where(mod_p < thresh, rng.uniform(1e-6, thresh, len(mod_p)), mod_p)
 
-    f_o = float((obs_h < thresh).mean())
-    f_h = float((mod_h < thresh).mean())
-    f_p = float((mod_p < thresh).mean())
+    tau = nonexceedance_prob(mp)
+    q_oh = inv_ecdf(np.sort(oh), tau)
+    q_mh = inv_ecdf(np.sort(mh), tau)
 
-    n = len(mod_p)
-    wet = mod_p >= thresh
-    n_wet_mod = int(wet.sum())
-
-    f_target = float(np.clip(f_o * (f_p / f_h) if f_h > 0 else f_o, 0.0, 0.98))
-    n_dry_target = int(round(f_target * n))
-    n_wet_target = n - n_dry_target
-    n_promote = max(0, n_wet_target - n_wet_mod)
-    tau_lo = n_promote / n_wet_target if n_wet_target > 0 else 0.0
-
-    out = np.zeros(n, dtype=float)
-    if n_wet_mod > 0:
-        tau_w = nonexceedance_prob(mod_p[wet])
-        q_ow = inv_ecdf(o_wet, tau_lo + tau_w * (1.0 - tau_lo))
-        q_hw = inv_ecdf(h_wet, tau_w)
-        # Floor denominator at 1.0 mm and damp extreme upper-tail (>P95) ratios to Clausius-Clapeyron bounds
-        denom = np.where(q_hw < 1.0, 1.0, q_hw)
-        cap = np.where(tau_w > 0.95, TAIL_MAX_DELTA, MAX_DELTA)
-        delta = np.clip(mod_p[wet] / denom, 0.0, cap)
-        res = q_ow * delta
-        light = (q_hw < 1.0) & (mod_p[wet] < 1.0)
-        res[light] = np.clip(q_ow[light] + (mod_p[wet][light] - q_hw[light]), 0.0, None)
-        out[wet] = np.clip(res, 0.0, None)
-
-    if n_promote > 0:
-        dry_idx = np.where(~wet)[0]
-        n_promote = min(n_promote, len(dry_idx))
-        order = dry_idx[np.argsort(-mod_p[dry_idx], kind='stable')][:n_promote]
-        taus = (np.arange(1, n_promote + 1) - 0.5) / n_promote * tau_lo
-        out[order] = inv_ecdf(o_wet, taus)[::-1]
-    elif n_wet_target < n_wet_mod:
-        n_drop = n_wet_mod - n_wet_target
-        wet_idx = np.where(wet)[0]
-        order = wet_idx[np.argsort(out[wet_idx], kind='stable')][:n_drop]
-        out[order] = 0.0
-
+    mult = q_mh >= ratio_max_trace
+    out = np.empty_like(mp, dtype=float)
+    delta = mp[mult] / q_mh[mult]
+    if upper_cap is not None:
+        delta = np.clip(delta, 0.0, upper_cap)
+    out[mult] = q_oh[mult] * delta
+    out[~mult] = np.clip(q_oh[~mult] + (mp[~mult] - q_mh[~mult]), 0.0, None)
+    out[out < thresh] = 0.0
     return out
 
 
-def qdm_1d(obs_h, mod_h, mod_p, multiplicative=False):
+def qdm_1d(obs_h, mod_h, mod_p, multiplicative=False, upper_cap=UPPER_CAP, seed=RNG_SEED):
     obs_h = np.asarray(obs_h, float)
     mod_h = np.asarray(mod_h, float)
     mod_p = np.asarray(mod_p, float)
     if len(obs_h) < 5 or len(mod_h) < 5 or len(mod_p) == 0:
         return mod_p.copy()
     if multiplicative:
-        return qdm_precip(obs_h, mod_h, mod_p)
+        return qdm_precip(obs_h, mod_h, mod_p, upper_cap=upper_cap, seed=seed)
 
     tau = nonexceedance_prob(mod_p)
     q_oh = inv_ecdf(np.sort(obs_h), tau)
@@ -95,15 +76,15 @@ def random_rotation_matrix(k, rng):
     return q * np.sign(np.diag(r))
 
 
-def mbcn_core(obs, mod_h, mod_p, n_iter=N_ROTATIONS, seed=RNG_SEED):
+def mbcn_core(obs, mod_h, mod_p, n_iter=N_ROTATIONS, seed=RNG_SEED, upper_cap=UPPER_CAP):
     obs = np.asarray(obs, float)
     mod_h = np.asarray(mod_h, float)
     mod_p = np.asarray(mod_p, float)
     k = obs.shape[1]
     mult_flags = [IS_MULT[v] for v in VARS]
 
-    qdm_h = np.column_stack([qdm_1d(obs[:, j], mod_h[:, j], mod_h[:, j], mult_flags[j]) for j in range(k)])
-    qdm_p = np.column_stack([qdm_1d(obs[:, j], mod_h[:, j], mod_p[:, j], mult_flags[j]) for j in range(k)])
+    qdm_h = np.column_stack([qdm_1d(obs[:, j], mod_h[:, j], mod_h[:, j], mult_flags[j], upper_cap=upper_cap, seed=seed + j) for j in range(k)])
+    qdm_p = np.column_stack([qdm_1d(obs[:, j], mod_h[:, j], mod_p[:, j], mult_flags[j], upper_cap=upper_cap, seed=seed + 10 + j) for j in range(k)])
     if len(mod_p) < 10 or len(obs) < 10:
         return qdm_p
 
@@ -133,7 +114,7 @@ def mbcn_core(obs, mod_h, mod_p, n_iter=N_ROTATIONS, seed=RNG_SEED):
     return out
 
 
-def apply_mbcn_monthly(obs_df, mod_h_df, mod_p_df):
+def apply_mbcn_monthly(obs_df, mod_h_df, mod_p_df, upper_cap=UPPER_CAP):
     chunks = []
     for m in range(1, 13):
         o = obs_df[obs_df.index.month == m][VARS].values
@@ -145,7 +126,7 @@ def apply_mbcn_monthly(obs_df, mod_h_df, mod_p_df):
         if len(o) < 10 or len(h) < 10:
             chunks.append(pd.DataFrame(p, index=p_idx, columns=VARS))
             continue
-        corr = mbcn_core(o, h, p, seed=RNG_SEED + m)
+        corr = mbcn_core(o, h, p, seed=RNG_SEED + m, upper_cap=upper_cap)
         chunks.append(pd.DataFrame(corr, index=p_idx, columns=VARS))
 
     out = pd.concat(chunks).sort_index()
@@ -153,14 +134,10 @@ def apply_mbcn_monthly(obs_df, mod_h_df, mod_p_df):
     return out
 
 
-def apply_mbcn_sliding_future(obs_cal, mod_cal, mod_fut):
+def apply_mbcn_sliding_future(obs_cal, mod_cal, mod_fut, upper_cap=UPPER_CAP):
     """
     Cannon (2018) sliding ~30-year window MBCn for non-stationary multi-decade projections.
-    Each target decade is corrected inside a ~29-30 year climatic window matching the
-    1986-2014 baseline length (29 yrs), preventing century-long warming trends from
-    redistributing wet ranks into cooler early decades and eliminating the 2014/2015 jump.
     """
-    # (window_start, window_end, keep_start, keep_end)
     schedule = [
         (2015, 2043, 2015, 2029),
         (2020, 2048, 2030, 2039),
@@ -173,7 +150,7 @@ def apply_mbcn_sliding_future(obs_cal, mod_cal, mod_fut):
     pieces = []
     for w0, w1, k0, k1 in schedule:
         sub = mod_fut[(mod_fut.index.year >= w0) & (mod_fut.index.year <= w1)]
-        corr_sub = apply_mbcn_monthly(obs_cal, mod_cal, sub)
+        corr_sub = apply_mbcn_monthly(obs_cal, mod_cal, sub, upper_cap=upper_cap)
         keep = corr_sub[(corr_sub.index.year >= k0) & (corr_sub.index.year <= k1)]
         pieces.append(keep)
     return pd.concat(pieces).sort_index()
@@ -371,7 +348,43 @@ def main():
     pd.DataFrame(val_rows).to_csv(tab_dir / 'bias_correction_validation.csv', index=False)
     pd.DataFrame(split_rows).to_csv(tab_dir / 'mbcn_split_sample_validation.csv', index=False)
     pd.DataFrame(trend_rows).to_csv(tab_dir / 'bias_correction_trend_check.csv', index=False)
-    print("Completed sliding-window MBCn bias correction and split-sample validation.")
+
+    # Paired cap sensitivity check on Top-5 GCMs (uncapped vs cap=3.0 evaluated on 1986-2000 internal split)
+    cap_rows = []
+    o1a = era5_split_cal[era5_split_cal.index.year <= 1993]
+    o1b = era5_split_cal[era5_split_cal.index.year >= 1994]
+    for cap_val, cap_lbl in [(None, 'Uncapped'), (3.0, 'Cap_3.0')]:
+        for gcm in cfg['cmip6']['selected_top5']:
+            rh = load_gcm_sheet(gcm, 'historical', ROOT / cfg['paths']['cmip6_dir'])
+            rc = rh[(rh.index.year >= y_start) & (rh.index.year <= y_end)]
+            h1 = rc[rc.index.year <= cal_s1]
+            h2 = rc[rc.index.year >= val_s0]
+            # Internal 1986-2000 split (no peeking at 2001-2014)
+            bc_int = apply_mbcn_monthly(o1a, h1[h1.index.year <= 1993], h1[h1.index.year >= 1994], upper_cap=cap_val)
+            # Held-out 2001-2014 evaluation
+            bc_val = apply_mbcn_monthly(era5_split_cal, h1, h2, upper_cap=cap_val)
+            bc_h_c = apply_mbcn_monthly(era5_cal, rc, rc, upper_cap=cap_val)
+            raw_ann_h = float(rc['Precipitation'].resample('YS').sum().mean())
+            bc_ann_h = float(bc_h_c['Precipitation'].resample('YS').sum().mean())
+            for sc in ['ssp245', 'ssp585']:
+                tf = load_gcm_sheet(gcm, sc, ROOT / cfg['paths']['cmip6_dir'])
+                bc_f = apply_mbcn_sliding_future(era5_cal, rc, tf, upper_cap=cap_val)
+                cap_rows.append({
+                    'GCM': gcm, 'Cap_Mode': cap_lbl, 'Scenario': sc,
+                    'Raw_P_Change_pct': (float(tf['Precipitation'].resample('YS').sum().mean()) / raw_ann_h - 1.0) * 100.0,
+                    'BC_P_Change_pct': (float(bc_f['Precipitation'].resample('YS').sum().mean()) / bc_ann_h - 1.0) * 100.0,
+                    'Cal94_00_Rx1day_mm': float(bc_int['Precipitation'].groupby(bc_int.index.year).max().mean()),
+                    'OOS_KGE': float(calc_kge(bc_val['Precipitation'].resample('MS').sum(), era5_split_val_m['Precipitation'])),
+                    'OOS_P95_mm': float(bc_val['Precipitation'].quantile(0.95)),
+                    'OOS_Rx1day_mm': float(bc_val['Precipitation'].groupby(bc_val.index.year).max().mean()),
+                    'OOS_MaxDay_mm': float(bc_val['Precipitation'].max()),
+                    'OOS_CDD_days': calc_annual_max_cdd(bc_val['Precipitation']),
+                })
+    df_cap = pd.DataFrame(cap_rows)
+    df_cap.to_csv(tab_dir / 'mbcn_cap_sensitivity.csv', index=False)
+    print("Cap sensitivity summary (Top-5 mean):")
+    print(df_cap.groupby(['Cap_Mode', 'Scenario'])[['Raw_P_Change_pct', 'BC_P_Change_pct', 'Cal94_00_Rx1day_mm', 'OOS_KGE', 'OOS_P95_mm', 'OOS_Rx1day_mm', 'OOS_MaxDay_mm', 'OOS_CDD_days']].mean().round(2).to_string())
+    print("Completed sliding-window MBCn bias correction, cap sensitivity, and split-sample validation.")
 
 
 if __name__ == '__main__':
