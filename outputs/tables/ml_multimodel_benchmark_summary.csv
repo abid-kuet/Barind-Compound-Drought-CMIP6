@@ -1,0 +1,4 @@
+Scenario,Persistence_R2,ModelA_Ridge_R2_cv,ModelA_RF_R2_cv,ModelA_XGB_R2_cv,ModelA_XGB_Train_R2,ModelB_Ridge_R2_cv,ModelB_RF_R2_cv,ModelB_XGB_R2_cv,ModelB_XGB_Train_R2
+historical,0.6072,0.6725,0.5445,0.5674,0.8994,0.4389,0.1197,0.2772,0.8462
+ssp245,0.5578,0.7224,0.6663,0.6932,0.8556,0.6464,0.4545,0.5404,0.7535
+ssp585,0.5856,0.7285,0.6734,0.6872,0.8579,0.6274,0.4189,0.5005,0.7557
