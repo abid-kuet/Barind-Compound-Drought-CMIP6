@@ -1,6 +1,5 @@
 import zipfile
 from pathlib import Path
-import yaml
 import numpy as np
 import pandas as pd
 import netCDF4
@@ -8,11 +7,12 @@ from scipy.interpolate import RegularGridInterpolator
 import matplotlib
 matplotlib.use('Agg')
 import matplotlib.pyplot as plt
+from matplotlib.colors import TwoSlopeNorm
 
+import yaml
 REPO_ROOT = Path(__file__).resolve().parents[2]
 with open(REPO_ROOT / "config.yaml", "r", encoding="utf-8") as _f:
     CFG = yaml.safe_load(_f)
-
 ERA5_NC_DIR = REPO_ROOT / CFG["paths"]["era5_nc_dir"]
 BMD_STATION_DIR = REPO_ROOT / CFG["paths"]["bmd_station_dir"]
 OUT_ROOT = REPO_ROOT / CFG["paths"]["output_dir"]
@@ -69,6 +69,8 @@ def main():
 
     # Monthly time series at exact 3 station locations (bilinearly interpolated from ERA5)
     st_monthly_records = []
+    # Unified 26-grid domain-average daily series (1986-2014) -> single ERA5 baseline for entire pipeline
+    daily_domain_records = []
 
     for yr in range(1986, 2015):
         for mo in range(1, 13):
@@ -133,6 +135,18 @@ def main():
             pet_sum_26 += pet26.sum(axis=0)
             n_days_total += n_days
 
+            # Record unified 26-grid daily domain averages (exact match to 26-grid spatial mean!)
+            for d_i in range(n_days):
+                daily_domain_records.append({
+                    'date': pd.Timestamp(yr, mo, d_i + 1).strftime('%Y-%m-%d'),
+                    'year': yr,
+                    'month': mo,
+                    'day': d_i + 1,
+                    'PrecipData': float(p26[d_i].mean()),
+                    'TMaxData': float(tx26[d_i].mean()),
+                    'TMinData': float(tn26[d_i].mean()),
+                })
+
             # Store monthly station-point ERA5 values
             rec = {'Date': pd.Timestamp(yr, mo, 1)}
             for j, st in enumerate(st_names):
@@ -153,6 +167,12 @@ def main():
     sp_df['HotDays35_MAM_yr'] = hot35_mam_26 / n_years
     sp_df['HotDays35_Ann_yr'] = hot35_ann_26 / n_years
     sp_df.to_csv(TAB_DIR / 'spatial_26grid_climatology_1986_2014.csv', index=False)
+
+    df_daily_26 = pd.DataFrame(daily_domain_records)
+    df_daily_26.to_csv(TAB_DIR / 'era5_26grid_daily_1986_2014.csv', index=False)
+    print(f"Saved unified 26-grid daily ERA5 baseline ({len(df_daily_26)} days): "
+          f"Annual P = {df_daily_26.groupby('year')['PrecipData'].sum().mean():.2f} mm/yr | "
+          f"Tmax = {df_daily_26['TMaxData'].mean():.3f} C | Tmin = {df_daily_26['TMinData'].mean():.3f} C")
 
     print("=== 26-GRID SPATIAL CONTRAST: WESTERN BARIND (n=17) vs EASTERN FLOODPLAIN (n=9) ===")
     zone_sum = sp_df.groupby('Zone')[['P_annual_mm', 'PET_annual_mm', 'WaterBalance_mm', 'Tmax_mean_C', 'HotDays35_MAM_yr', 'HotDays35_Ann_yr']].agg(['mean', 'min', 'max'])
@@ -273,7 +293,7 @@ def main():
     ax4.set_ylim(0, max(w_vals + e_vals) * 1.32)
 
     plt.tight_layout()
-    out_fig = FIG_DIR / 'Fig2_spatial_heterogeneity.png'
+    out_fig = FIG_DIR / 'Fig6_spatial_heterogeneity.png'
     plt.savefig(out_fig, dpi=300, bbox_inches='tight')
     plt.close()
     print(f"Saved spatial figure: {out_fig}")

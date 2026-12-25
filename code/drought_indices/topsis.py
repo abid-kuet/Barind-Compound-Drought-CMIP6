@@ -103,6 +103,27 @@ def main():
     print(f"Raw-GCM 6-Criteria Shannon Entropy Weights ({crit}): {np.round(ent_w, 4)}")
     print(f"Rank Stability (Equal vs. Shannon Entropy TOPSIS): Spearman rho = {rho_s:.3f} (p = {p_s:.2e})")
 
+    # Calibration-only (1986-2000) independence check (excludes 2001-2014 split-sample validation years)
+    if 'raw_cal_split' in val['Stage'].values:
+        obs_cs = val[val['Stage'] == 'obs_cal_split'].iloc[0]
+        raw_cs = val[val['Stage'] == 'raw_cal_split'].set_index('GCM')
+        cs_mat = np.array([
+            [
+                float(raw_cs.loc[m, 'Precipitation_KGE_monthly']),
+                abs(float(raw_cs.loc[m, 'Precipitation_bias_monthly'])),
+                float(raw_cs.loc[m, 'Tmax_KGE_monthly']),
+                float(raw_cs.loc[m, 'Tmin_KGE_monthly']),
+                abs(float(raw_cs.loc[m, 'Tmax_bias_monthly'])),
+                abs(float(raw_cs.loc[m, 'spearman_P_Tmax_mam']) - float(obs_cs['spearman_P_Tmax_mam'])),
+            ]
+            for m in df_rk['Model']
+        ])
+        cs_w = shannon_entropy_weights(cs_mat, impacts)
+        df_rk['TOPSIS_Cal1986_2000'] = run_topsis(cs_mat, cs_w, impacts)
+        df_rk['Rank_Cal1986_2000'] = df_rk['TOPSIS_Cal1986_2000'].rank(ascending=False).astype(int)
+        rho_cs, p_cs = spearmanr(df_rk['TOPSIS_Entropy'], df_rk['TOPSIS_Cal1986_2000'])
+        print(f"Calibration-Only (1986-2000) vs Full-Baseline (1986-2014) TOPSIS Stability: Spearman rho = {rho_cs:.3f} (p = {p_cs:.2e})")
+
     df_rk = df_rk.sort_values('Rank_Entropy').reset_index(drop=True)
     df_rk.to_csv(tab_dir / 'gcm_topsis_ranking_complete.csv', index=False)
 

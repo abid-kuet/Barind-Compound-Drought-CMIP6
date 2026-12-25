@@ -92,7 +92,7 @@ def run_purged_cv(X, y, y_pers, xgb_params, n_splits=5, purge_months=6, seed=42,
         # 3. Regularized Random Forest
         model_rf = RandomForestRegressor(
             n_estimators=150, max_depth=6, min_samples_leaf=8,
-            random_state=seed, n_jobs=4
+            random_state=seed, n_jobs=-1
         )
         model_rf.fit(X_tr, y_tr)
         pred_rf = model_rf.predict(X_va)
@@ -334,6 +334,83 @@ def main():
     xgb_g = df_shap[df_shap['Model_Config'] == 'ModelB_MetOnly'].groupby(['Scenario', 'Predictor_Group'])[['SHAP_Share_Global', 'SHAP_Share_Tail_le_m1p5']].sum() / 5.0 * 100.0
     rdg_g = df_ridge[df_ridge['Model_Config'] == 'ModelB_MetOnly'].groupby(['Scenario', 'Predictor_Group'])[['Ridge_StdCoef_Share']].sum() / 5.0 * 100.0
     print(xgb_g.join(rdg_g).round(2).to_string())
+    run_era5_benchmark(cfg, params, idx_dir, tab_dir)
+
+def run_era5_benchmark(cfg, params, idx_dir, tab_dir):
+    import sys
+    sys.path.insert(0, str(ROOT / 'code' / 'drought_indices'))
+    import calc_indices as ci
+
+    y0, y1 = cfg['periods']['baseline']
+    lags = cfg['xgboost']['lags']
+    n_folds = cfg['xgboost']['cv_folds']
+    purge = cfg['xgboost']['purge_months']
+    seed = cfg['xgboost']['seed']
+
+    era5_m = pd.read_csv(idx_dir / 'ERA5_monthly_indices.csv', parse_dates=['date']).set_index('date').sort_index()
+    era5_m = era5_m[(era5_m.index.year >= y0) & (era5_m.index.year <= y1)].copy()
+
+    # (a) Standard ERA5 benchmark across all 4 tasks
+    eXa, eya, eypa = make_lagged_features(era5_m, 'SPEI_6', 1, lags, True, 1)
+    ema, _, _, _, _, _ = run_purged_cv(eXa, eya, eypa, params, n_splits=n_folds, purge_months=purge, seed=seed, compute_shap=False)
+    eXb, eyb, eypb = make_lagged_features(era5_m, 'SPEI_6', 1, lags, False, 1)
+    emb, _, _, _, _, _ = run_purged_cv(eXb, eyb, eypb, params, n_splits=n_folds, purge_months=purge, seed=seed, compute_shap=False)
+    ez6X, ez6y, ez6p = make_lagged_features(era5_m, 'SPEI_6', 6, 11, False, 6)
+    emz6, _, _, _, _, _ = run_purged_cv(ez6X, ez6y, ez6p, params, n_splits=n_folds, purge_months=purge, seed=seed, compute_shap=False)
+    ez1X, ez1y, ez1p = make_lagged_features(era5_m, 'SPEI_1', 1, lags, False, 1)
+    emz1, _, _, _, _, _ = run_purged_cv(ez1X, ez1y, ez1p, params, n_splits=n_folds, purge_months=purge, seed=seed, compute_shap=False)
+
+    # (b) Strictly fold-internal SPEI-6 fitting check on ERA5 (eliminates 1986-2014 distribution refit leakage)
+    tscv_e = TimeSeriesSplit(n_splits=n_folds)
+    fi_true, fi_ridge, fi_xgb, fi_pers = [], [], [], []
+    wb6_e = era5_m['WaterBalance'].rolling(6).sum()
+    for tr_i, va_i in tscv_e.split(eXa):
+        tr_c = tr_i[:-purge]
+        tr_dates = eXa.index[tr_c]
+        va_dates = eXa.index[va_i]
+        tr_end_dt = tr_dates[-1]
+        spei_fi = pd.Series(index=era5_m.index, dtype=float)
+        for mo in range(1, 13):
+            cal_v = wb6_e[(wb6_e.index <= tr_end_dt) & (wb6_e.index.month == mo)].dropna()
+            par_m = ci.fit_month_dist(cal_v, 'fisk')
+            if par_m is None:
+                par_m = {'dist': 'norm', 'mu': float(cal_v.mean()), 'sd': float(max(cal_v.std(ddof=1), 1e-3))}
+            mask_m = era5_m.index.month == mo
+            spei_fi.loc[mask_m] = ci.eval_standardized_index(wb6_e[mask_m], par_m)
+        df_fi = era5_m.copy()
+        df_fi['SPEI_6'] = spei_fi
+        Xfi, yfi, pfi = make_lagged_features(df_fi, 'SPEI_6', 1, lags, True, 1)
+        tr_d = tr_dates.intersection(Xfi.index)
+        va_d = va_dates.intersection(Xfi.index)
+        mr_fi = Pipeline([('scaler', StandardScaler()), ('ridge', Ridge(alpha=25.0))]).fit(Xfi.loc[tr_d], yfi.loc[tr_d])
+        mx_fi = xgb.XGBRegressor(**params).fit(Xfi.loc[tr_d], yfi.loc[tr_d])
+        fi_true.append(yfi.loc[va_d].values)
+        fi_ridge.append(mr_fi.predict(Xfi.loc[va_d]))
+        fi_xgb.append(mx_fi.predict(Xfi.loc[va_d]))
+        fi_pers.append(pfi.loc[va_d].values)
+
+    fi_t, fi_r, fi_x, fi_p = np.concatenate(fi_true), np.concatenate(fi_ridge), np.concatenate(fi_xgb), np.concatenate(fi_pers)
+    era5_rows = [
+        {'Task': 'ERA5_ModelA_1mo', 'Ridge_R2': ema['R2_ridge_pooled'], 'Ridge_MAE': ema['MAE_ridge_pooled'],
+         'XGB_R2': ema['R2_cv_pooled'], 'XGB_MAE': ema['MAE_cv_pooled'], 'RF_R2': ema['R2_rf_pooled'],
+         'Persistence_R2': ema['R2_persistence_pooled'], 'Persistence_MAE': ema['MAE_persistence_pooled']},
+        {'Task': 'ERA5_ModelA_1mo_FoldInternalSPEI', 'Ridge_R2': float(r2_score(fi_t, fi_r)), 'Ridge_MAE': float(mean_absolute_error(fi_t, fi_r)),
+         'XGB_R2': float(r2_score(fi_t, fi_x)), 'XGB_MAE': float(mean_absolute_error(fi_t, fi_x)), 'RF_R2': np.nan,
+         'Persistence_R2': float(r2_score(fi_t, fi_p)), 'Persistence_MAE': float(mean_absolute_error(fi_t, fi_p))},
+        {'Task': 'ERA5_ModelB_1mo', 'Ridge_R2': emb['R2_ridge_pooled'], 'Ridge_MAE': emb['MAE_ridge_pooled'],
+         'XGB_R2': emb['R2_cv_pooled'], 'XGB_MAE': emb['MAE_cv_pooled'], 'RF_R2': emb['R2_rf_pooled'],
+         'Persistence_R2': emb['R2_persistence_pooled'], 'Persistence_MAE': emb['MAE_persistence_pooled']},
+        {'Task': 'ERA5_ZeroOverlap_6mo_SPEI6', 'Ridge_R2': emz6['R2_ridge_pooled'], 'Ridge_MAE': emz6['MAE_ridge_pooled'],
+         'XGB_R2': emz6['R2_cv_pooled'], 'XGB_MAE': emz6['MAE_cv_pooled'], 'RF_R2': emz6['R2_rf_pooled'],
+         'Persistence_R2': emz6['R2_persistence_pooled'], 'Persistence_MAE': emz6['MAE_persistence_pooled']},
+        {'Task': 'ERA5_ZeroOverlap_1mo_SPEI1', 'Ridge_R2': emz1['R2_ridge_pooled'], 'Ridge_MAE': emz1['MAE_ridge_pooled'],
+         'XGB_R2': emz1['R2_cv_pooled'], 'XGB_MAE': emz1['MAE_cv_pooled'], 'RF_R2': emz1['R2_rf_pooled'],
+         'Persistence_R2': emz1['R2_persistence_pooled'], 'Persistence_MAE': emz1['MAE_persistence_pooled']},
+    ]
+    df_e5ml = pd.DataFrame(era5_rows)
+    df_e5ml.to_csv(tab_dir / 'ml_era5_reanalysis_benchmark.csv', index=False)
+    print("\n=== 5. DIRECT ERA5 REANALYSIS BENCHMARK (+ FOLD-INTERNAL SPEI-6 CHECK) ===")
+    print(df_e5ml.round(3).to_string(index=False))
 
 
 if __name__ == '__main__':

@@ -333,9 +333,62 @@ def main():
     df_diag.to_csv(tab_dir / 'copula_enhanced_diagnostics.csv', index=False)
     df_ens.to_csv(tab_dir / 'copula_gcm_ensemble_summary.csv', index=False)
 
+    # Exact Sklar Decomposition: Marginal shift (warming + drought) vs. Copula Dependence shift
+    # For each GCM & future scenario: P_joint(u, v, C) = 1 - u - v + C(u, v)
+    decomp_rows = []
+    hist_cache = {}
+    for gcm in top5:
+        dh = pd.read_csv(idx_dir / f'{gcm}_historical_drought_indices.csv', parse_dates=['Date']).set_index('Date')
+        dh = dh[(dh.index.year >= y0) & (dh.index.year <= y1)][['Tmax', 'SPEI_6']].dropna()
+        rh = df_diag[(df_diag['GCM'] == gcm) & (df_diag['Scenario'] == 'historical')].iloc[0]
+        hist_cache[gcm] = {
+            'u_h': float(np.clip((dh['Tmax'] <= tmax_p90_fixed).mean(), 0.001, 0.999)),
+            'v_h': float(np.clip((-dh['SPEI_6'] <= 1.5).mean(), 0.001, 0.999)),
+            'fam_h': rh['Copula_Family'],
+            'th_h': float(rh['Theta']),
+        }
+
+    for scen in ['ssp245', 'ssp585']:
+        for gcm in top5:
+            df_f = pd.read_csv(idx_dir / f'{gcm}_{scen}_drought_indices.csv', parse_dates=['Date']).set_index('Date')
+            df_f = df_f[(df_f.index.year >= f0) & (df_f.index.year <= f1)][['Tmax', 'SPEI_6']].dropna()
+            rf = df_diag[(df_diag['GCM'] == gcm) & (df_diag['Scenario'] == scen)].iloc[0]
+            hc = hist_cache[gcm]
+            u_h, v_h, fam_h, th_h = hc['u_h'], hc['v_h'], hc['fam_h'], hc['th_h']
+            u_f = float(np.clip((df_f['Tmax'] <= tmax_p90_fixed).mean(), 0.001, 0.999))
+            v_f = float(np.clip((-df_f['SPEI_6'] <= 1.5).mean(), 0.001, 0.999))
+            fam_f, th_f = rf['Copula_Family'], float(rf['Theta'])
+
+            p_h = max(1.0 - u_h - v_h + eval_copula_cdf(fam_h, th_h, u_h, v_h), 1e-6)
+            p_warm_only = max(1.0 - u_f - v_h + eval_copula_cdf(fam_h, th_h, u_f, v_h), 1e-6)
+            p_marg_only = max(1.0 - u_f - v_f + eval_copula_cdf(fam_h, th_h, u_f, v_f), 1e-6)
+            p_full_f = max(1.0 - u_f - v_f + eval_copula_cdf(fam_f, th_f, u_f, v_f), 1e-6)
+
+            dp_tot = p_full_f - p_h
+            dp_marg = p_marg_only - p_h
+            dp_dep = p_full_f - p_marg_only
+            dp_warm = p_warm_only - p_h
+
+            decomp_rows.append({
+                'GCM': gcm, 'Scenario': scen,
+                'P_Hist': p_h, 'P_WarmOnly': p_warm_only, 'P_MargOnly': p_marg_only, 'P_FullFut': p_full_f,
+                'RP_Hist_yr': (1.0 / 12.0) / p_h,
+                'RP_WarmOnly_yr': (1.0 / 12.0) / p_warm_only,
+                'RP_MargOnly_yr': (1.0 / 12.0) / p_marg_only,
+                'RP_FullFut_yr': (1.0 / 12.0) / p_full_f,
+                'dP_Total': dp_tot, 'dP_WarmingOnly': dp_warm, 'dP_Marginals': dp_marg, 'dP_Dependence': dp_dep,
+                'Share_Marginals_pct': (dp_marg / dp_tot * 100.0) if abs(dp_tot) > 1e-9 else np.nan,
+                'Share_Dependence_pct': (dp_dep / dp_tot * 100.0) if abs(dp_tot) > 1e-9 else np.nan,
+            })
+
+    df_dec = pd.DataFrame(decomp_rows)
+    df_dec.to_csv(tab_dir / 'copula_warming_vs_dependence_decomposition.csv', index=False)
+
     print("\n=== PRIMARY GCM-WISE COPULA ENSEMBLE SUMMARY (Median / IQR / 4-Family Sensitivity) ===")
     print(df_ens[['Scenario', 'RP_Fixed_Median_5GCM', 'RP_Fixed_Q25_5GCM', 'RP_Fixed_Q75_5GCM', 'RP_Fixed_Min_5GCM', 'RP_Fixed_Max_5GCM', 'RP_Param_Median_5GCM', 'RP_Fixed_Median_4Family', 'RP_CalMonth_Median_5GCM']].round(2).to_string(index=False))
-    print("\n=== SUPPLEMENTARY POOLED ENSEMBLE (Consistent 33.49 C Threshold for Point + Param + Bootstrap) ===")
+    print("\n=== WARMING (MARGINAL) vs. DEPENDENCE (COPULA) DECOMPOSITION (5-GCM Median) ===")
+    print(df_dec.groupby('Scenario')[['RP_Hist_yr', 'RP_WarmOnly_yr', 'RP_MargOnly_yr', 'RP_FullFut_yr', 'Share_Marginals_pct', 'Share_Dependence_pct']].median().round(2).to_string())
+    print("\n=== SUPPLEMENTARY POOLED ENSEMBLE (Consistent Fixed ERA5 P90 Threshold) ===")
     print(df_diag[df_diag['GCM'] == 'ENSEMBLE'][['Scenario', 'Copula_Family', 'Theta', 'Kendall_Tau', 'Tau_pvalue_Neff', 'RP_Fixed_yr', 'RP_Parametric_Copula_yr', 'CI_Block_Lo', 'CI_Block_Hi', 'RP_CalMonth_yr']].round(3).to_string(index=False))
 
 

@@ -9,7 +9,8 @@ ROOT = Path(__file__).resolve().parents[2]
 VARS = ['Precipitation', 'Tmax', 'Tmin']
 IS_MULT = {'Precipitation': True, 'Tmax': False, 'Tmin': False}
 WET_THRESH = 0.1
-MAX_DELTA = 10.0
+MAX_DELTA = 2.0
+TAIL_MAX_DELTA = 1.35
 N_ROTATIONS = 30
 RNG_SEED = 42
 
@@ -49,9 +50,14 @@ def qdm_precip(obs_h, mod_h, mod_p, thresh=WET_THRESH):
         tau_w = nonexceedance_prob(mod_p[wet])
         q_ow = inv_ecdf(o_wet, tau_lo + tau_w * (1.0 - tau_lo))
         q_hw = inv_ecdf(h_wet, tau_w)
-        denom = np.where(q_hw < 1e-3, 1e-3, q_hw)
-        delta = np.clip(mod_p[wet] / denom, 0.0, MAX_DELTA)
-        out[wet] = np.clip(q_ow * delta, 0.0, None)
+        # Floor denominator at 1.0 mm and damp extreme upper-tail (>P95) ratios to Clausius-Clapeyron bounds
+        denom = np.where(q_hw < 1.0, 1.0, q_hw)
+        cap = np.where(tau_w > 0.95, TAIL_MAX_DELTA, MAX_DELTA)
+        delta = np.clip(mod_p[wet] / denom, 0.0, cap)
+        res = q_ow * delta
+        light = (q_hw < 1.0) & (mod_p[wet] < 1.0)
+        res[light] = np.clip(q_ow[light] + (mod_p[wet][light] - q_hw[light]), 0.0, None)
+        out[wet] = np.clip(res, 0.0, None)
 
     if n_promote > 0:
         dry_idx = np.where(~wet)[0]
@@ -299,11 +305,13 @@ def main():
           f"JJAS rho={era5_ref_row['spearman_P_Tmax_jjas']:+.3f}")
 
     era5_split_cal = era5_cal[era5_cal.index.year <= cal_s1]
+    era5_split_cal_m = resample_monthly(era5_split_cal)
     era5_split_val = era5_cal[era5_cal.index.year >= val_s0]
     era5_split_val_m = resample_monthly(era5_split_val)
     era5_oos_ref_row = evaluate_skill('ERA5_OOS_Ref', 'obs_oos', era5_split_val, era5_split_val, era5_split_val_m, include_ks=True)
+    era5_scal_ref_row = evaluate_skill('ERA5_CalSplit_Ref', 'obs_cal_split', era5_split_cal, era5_split_cal, era5_split_cal_m)
 
-    val_rows, split_rows, trend_rows = [era5_ref_row], [era5_oos_ref_row], []
+    val_rows, split_rows, trend_rows = [era5_ref_row, era5_scal_ref_row], [era5_oos_ref_row], []
 
     for gcm in cfg['cmip6']['candidate_models']:
         raw_hist = load_gcm_sheet(gcm, 'historical', ROOT / cfg['paths']['cmip6_dir'])
@@ -313,6 +321,7 @@ def main():
         # 1. Split-sample out-of-sample validation (1986-2000 cal -> 2001-2014 val)
         r_scal = raw_hist[(raw_hist.index.year >= cal_s0) & (raw_hist.index.year <= cal_s1)]
         r_sval = raw_hist[(raw_hist.index.year >= val_s0) & (raw_hist.index.year <= val_s1)]
+        val_rows.append(evaluate_skill(gcm, 'raw_cal_split', r_scal, era5_split_cal, era5_split_cal_m))
         bc_sval = apply_mbcn_monthly(era5_split_cal, r_scal, r_sval)
         split_rows.append(evaluate_skill(gcm, 'raw_oos', r_sval, era5_split_val, era5_split_val_m, include_ks=True))
         split_rows.append(evaluate_skill(gcm, 'MBCn_oos', bc_sval, era5_split_val, era5_split_val_m, include_ks=True))

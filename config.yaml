@@ -16,12 +16,19 @@ periods:
   mbcn_window_years: 29
 
 paths:
-  era5_daily: "data/raw/era5_matched_daily.csv"
+  era5_daily: "outputs/tables/era5_26grid_daily_1986_2014.csv"
   era5_nc_dir: "data/raw/era5_nc"
   bmd_stations: "data/raw/station_observations/Observed_3_Stations.xlsx"
   bmd_station_dir: "data/raw/station_observations"
   cmip6_dir: "data/raw/cmip6"
   output_dir: "outputs"
+
+mbcn:
+  n_rotations: 30
+  max_delta: 2.0
+  tail_max_delta: 1.35
+  tail_quantile: 0.95
+  p_denom_floor_mm: 1.0
 
 cmip6:
   candidate_models:
@@ -54,7 +61,7 @@ drought_indices:
 
 topsis:
   evaluation_stage: "pre_correction_raw_gcm"
-  weighting_scheme: "shannon_entropy_with_equal_weight_sensitivity"
+  weighting_scheme: "shannon_entropy_with_equal_weight_and_cal_only_sensitivity"
   criteria: [Raw_P_KGE, Raw_P_Bias_abs, Raw_Tmax_KGE, Raw_Tmin_KGE, Raw_Tmax_Bias_abs, Raw_MAM_Coupling_Err]
   impacts: ["+", "-", "+", "+", "-", "-"]
   equal_weights: [0.1666667, 0.1666667, 0.1666667, 0.1666667, 0.1666667, 0.1666667]

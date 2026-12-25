@@ -8,7 +8,6 @@ env/
 Thumbs.db
 data/raw/
 outputs/bias_corrected/
-outputs/indices/
 outputs/monthly/
 *.nc
 *.tmp
