@@ -264,7 +264,7 @@ def main():
             'Kendall_Tau_Max_5GCM': float(gdf['Kendall_Tau'].max()),
         })
 
-        # Supplementary Pooled-Ensemble Diagnostic (using the EXACT SAME fixed ERA5 P90 threshold everywhere)
+        # Supplementary pooled-ensemble check under the fixed ERA5 P90 threshold
         pooled = pd.concat([d for _, d in gcm_frames], axis=0)
         u_p = pseudo_obs(pooled['Tmax'].values)
         v_p = pseudo_obs(-pooled['SPEI_6'].values)
@@ -290,7 +290,7 @@ def main():
         n_ep_p, dur_ep_p = count_episodes(ev_fix_p.values)
         rp_cm_p = (len(pooled) / 12.0) / ev_cm_p.sum()
 
-        # Consistent fixed ERA5 threshold for BOTH parametric copula and pooled block bootstrap!
+        # Evaluate parametric copula and block bootstrap at the same fixed ERA5 threshold
         u0_p = float(np.clip((pooled['Tmax'] <= tmax_p90_fixed).mean(), 0.001, 0.999))
         v0_p = float(np.clip((-pooled['SPEI_6'] <= 1.5).mean(), 0.001, 0.999))
         c_uv_p = eval_copula_cdf(best_p['family'], best_p['theta'], u0_p, v0_p)
@@ -384,11 +384,11 @@ def main():
     df_dec = pd.DataFrame(decomp_rows)
     df_dec.to_csv(tab_dir / 'copula_warming_vs_dependence_decomposition.csv', index=False)
 
-    print("\n=== PRIMARY GCM-WISE COPULA ENSEMBLE SUMMARY (Median / IQR / 4-Family Sensitivity) ===")
+    print("\nPrimary GCM-wise copula summary (median, IQR, 4-family):")
     print(df_ens[['Scenario', 'RP_Fixed_Median_5GCM', 'RP_Fixed_Q25_5GCM', 'RP_Fixed_Q75_5GCM', 'RP_Fixed_Min_5GCM', 'RP_Fixed_Max_5GCM', 'RP_Param_Median_5GCM', 'RP_Fixed_Median_4Family', 'RP_CalMonth_Median_5GCM']].round(2).to_string(index=False))
-    print("\n=== WARMING (MARGINAL) vs. DEPENDENCE (COPULA) DECOMPOSITION (5-GCM Median) ===")
+    print("\nSklar marginal vs. dependence decomposition (5-GCM median):")
     print(df_dec.groupby('Scenario')[['RP_Hist_yr', 'RP_WarmOnly_yr', 'RP_MargOnly_yr', 'RP_FullFut_yr', 'Share_Marginals_pct', 'Share_Dependence_pct']].median().round(2).to_string())
-    print("\n=== SUPPLEMENTARY POOLED ENSEMBLE (Consistent Fixed ERA5 P90 Threshold) ===")
+    print("\nSupplementary pooled-ensemble copula check:")
     print(df_diag[df_diag['GCM'] == 'ENSEMBLE'][['Scenario', 'Copula_Family', 'Theta', 'Kendall_Tau', 'Tau_pvalue_Neff', 'RP_Fixed_yr', 'RP_Parametric_Copula_yr', 'CI_Block_Lo', 'CI_Block_Hi', 'RP_CalMonth_yr']].round(3).to_string(index=False))
 
 

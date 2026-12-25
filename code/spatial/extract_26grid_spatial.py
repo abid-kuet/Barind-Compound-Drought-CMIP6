@@ -174,7 +174,7 @@ def main():
           f"Annual P = {df_daily_26.groupby('year')['PrecipData'].sum().mean():.2f} mm/yr | "
           f"Tmax = {df_daily_26['TMaxData'].mean():.3f} C | Tmin = {df_daily_26['TMinData'].mean():.3f} C")
 
-    print("=== 26-GRID SPATIAL CONTRAST: WESTERN BARIND (n=17) vs EASTERN FLOODPLAIN (n=9) ===")
+    print("26-grid spatial summary (Western Barind n=17 vs. Eastern Floodplain n=9):")
     zone_sum = sp_df.groupby('Zone')[['P_annual_mm', 'PET_annual_mm', 'WaterBalance_mm', 'Tmax_mean_C', 'HotDays35_MAM_yr', 'HotDays35_Ann_yr']].agg(['mean', 'min', 'max'])
     print(zone_sum.round(2).to_string())
 
@@ -226,7 +226,7 @@ def main():
 
     df_stval = pd.DataFrame(val_rows)
     df_stval.to_csv(TAB_DIR / 'bmd_nearest_grid_rain_temp_validation.csv', index=False)
-    print("\n=== NEAREST-GRID BMD RAINFALL & TEMPERATURE VALIDATION ===")
+    print("\nNearest-grid BMD rainfall and temperature validation:")
     print(df_stval.round(3).to_string(index=False))
 
     # Plot Fig 6: 26-Grid Spatial Heterogeneity across Rajshahi Division

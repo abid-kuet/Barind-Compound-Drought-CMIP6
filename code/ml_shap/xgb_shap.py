@@ -308,13 +308,13 @@ def main():
         'ModelB_Ridge_R2_cv', 'ModelB_RF_R2_cv', 'ModelB_XGB_R2_cv', 'ModelB_XGB_Train_R2'
     ]].mean().round(4)
     bm.to_csv(tab_dir / 'ml_multimodel_benchmark_summary.csv')
-    print("=== 1. OPERATIONAL 1-MONTH-AHEAD SPEI-6 BENCHMARK (Top-5 Mean) ===")
+    print("Operational 1-month-ahead SPEI-6 benchmark (Top-5 mean):")
     print(bm.to_string())
 
-    print("\n=== 2. ZERO-OVERLAP 6-MONTH-AHEAD SPEI-6 (t-6..t-11 -> t) ===")
+    print("\nZero-overlap 6-month-ahead SPEI-6 (lags t-6..t-11):")
     print(df_z6.groupby('Scenario')[['Ridge_R2_cv', 'XGB_R2_cv', 'RF_R2_cv', 'Persistence6mo_R2', 'Ridge_MAE_cv', 'XGB_MAE_cv', 'RF_MAE_cv', 'Persistence6mo_MAE']].mean().round(3).to_string())
 
-    print("\n=== 3. ZERO-OVERLAP 1-MONTH-AHEAD SPEI-1 (t-1..t-6 -> SPEI-1_t) ===")
+    print("\nZero-overlap 1-month-ahead SPEI-1 (lags t-1..t-6):")
     print(df_z1.groupby('Scenario')[['Ridge_R2_cv', 'XGB_R2_cv', 'RF_R2_cv', 'Persistence1mo_R2', 'Ridge_MAE_cv', 'XGB_MAE_cv', 'RF_MAE_cv', 'Persistence1mo_MAE']].mean().round(3).to_string())
 
     # Grouped collinearity summary (XGBoost TreeSHAP + Ridge Standardized Coef Comparison)
@@ -330,7 +330,7 @@ def main():
     grp_ens.columns = ['Model_Config', 'Scenario', 'Predictor_Group', 'Global_Mean', 'Global_SD', 'Tail_Mean', 'Tail_SD']
     grp_ens.to_csv(tab_dir / 'ml_shap_grouped_collinearity.csv', index=False)
 
-    print("\n=== 4. MODEL B PREDICTIVE ATTRIBUTION: XGBoost TreeSHAP vs. RIDGE STD-COEF (%) ===")
+    print("\nModel B meteorological attribution: XGBoost TreeSHAP vs. Ridge (%):")
     xgb_g = df_shap[df_shap['Model_Config'] == 'ModelB_MetOnly'].groupby(['Scenario', 'Predictor_Group'])[['SHAP_Share_Global', 'SHAP_Share_Tail_le_m1p5']].sum() / 5.0 * 100.0
     rdg_g = df_ridge[df_ridge['Model_Config'] == 'ModelB_MetOnly'].groupby(['Scenario', 'Predictor_Group'])[['Ridge_StdCoef_Share']].sum() / 5.0 * 100.0
     print(xgb_g.join(rdg_g).round(2).to_string())
@@ -409,7 +409,7 @@ def run_era5_benchmark(cfg, params, idx_dir, tab_dir):
     ]
     df_e5ml = pd.DataFrame(era5_rows)
     df_e5ml.to_csv(tab_dir / 'ml_era5_reanalysis_benchmark.csv', index=False)
-    print("\n=== 5. DIRECT ERA5 REANALYSIS BENCHMARK (+ FOLD-INTERNAL SPEI-6 CHECK) ===")
+    print("\nERA5 reanalysis benchmark (including fold-internal SPEI-6 check):")
     print(df_e5ml.round(3).to_string(index=False))
 
 

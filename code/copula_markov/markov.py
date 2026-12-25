@@ -155,13 +155,13 @@ def main():
     df_sens.to_csv(tab_dir / 'markov_block_sensitivity.csv', index=False)
     pd.DataFrame(usdm_rows).to_csv(tab_dir / 'markov_usdm_sensitivity.csv', index=False)
 
-    print("=== MARKOV ENSEMBLE SUMMARY (12-mo Circular Moving-Block Bootstrap 95% CIs) ===")
+    print("Markov transition summary (12-month circular block 95% bounds):")
     print(df_sum.groupby('Scenario')[[
         'Normal_to_Severe', 'Normal_to_Severe_CI_Lower', 'Normal_to_Severe_CI_Upper',
         'Severe_to_Severe', 'Severe_to_Severe_CI_Lower', 'Severe_to_Severe_CI_Upper',
         'Severe_to_Normal'
     ]].mean().round(4).to_string())
-    print("\n=== MARKOV BLOCK-LENGTH SENSITIVITY (Mean CI Width across Top-5) ===")
+    print("\nMarkov block-length sensitivity (mean CI width across Top-5):")
     print(df_sens.groupby(['Scenario', 'Block_Length_mo'])[['Normal_to_Severe_CI_Width', 'Severe_to_Severe_CI_Width']].mean().round(4).to_string())
 
 

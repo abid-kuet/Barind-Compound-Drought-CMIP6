@@ -95,7 +95,7 @@ def plot_figure_3(cfg, tab_dir, fig_dir):
     a1.set_yticks(y)
     a1.set_yticklabels(models, fontsize=9.0)
     a1.set_xlabel("Monthly Precipitation KGE")
-    a1.set_title("(a) Precipitation Monthly KGE: Raw vs. MBCn\n(29-Yr Calibration & Held-Out ERA5 Split Validation)", fontweight="bold")
+    a1.set_title("(a) Monthly Precipitation KGE (Raw vs. MBCn)\nCalibration & Held-Out 2001-2014 ERA5 Split", fontweight="bold")
     a1.legend(loc="lower right", fontsize=8.0, framealpha=0.92)
     a1.set_xlim(0, 0.96)
 
@@ -111,7 +111,7 @@ def plot_figure_3(cfg, tab_dir, fig_dir):
     a2.set_yticks(y)
     a2.set_yticklabels(models, fontsize=9.0)
     a2.set_xlabel(r"Pre-Monsoon Intra-Monthly Daily Spearman $\rho_{\mathrm{MAM}}(P, T_{\max})$")
-    a2.set_title("(b) Pre-Monsoon Hot-Dry Coupling Restoration\n(Negative Intra-Monthly Dependence vs. ERA5)", fontweight="bold")
+    a2.set_title("(b) Pre-Monsoon Coupling (MAM)\nIntra-Monthly Daily Spearman vs. ERA5", fontweight="bold")
     a2.legend(loc="lower left", fontsize=8.0, framealpha=0.92)
     a2.set_xlim(-0.66, 0.05)
 
@@ -127,7 +127,7 @@ def plot_figure_3(cfg, tab_dir, fig_dir):
     a3.set_yticklabels(rk_plot["Model"], fontsize=9.0)
     a3.set_xlim(0, 1.04)
     a3.set_xlabel("Raw-GCM TOPSIS Closeness ($C_i$)")
-    a3.set_title("(c) Six-Criteria Raw-GCM Shannon Entropy-TOPSIS\n(Red = Top-5 Ensemble; Diamonds = Equal Weights)", fontweight="bold")
+    a3.set_title("(c) Pre-Correction Entropy-TOPSIS Ranking\nRed: Top-5 Ensemble; Diamonds: Equal Weights", fontweight="bold")
     a3.legend(loc="lower right", fontsize=8.2, framealpha=0.92)
 
     # (d) Pre-Correction Physical Screening Heatmap
@@ -151,7 +151,7 @@ def plot_figure_3(cfg, tab_dir, fig_dir):
             v = mat_raw[r_i, c_j]
             txt = f"{v:.1f}" if c_j == 1 else f"{v:.2f}"
             a4.text(c_j, r_i, txt, ha="center", va="center", fontsize=8.0, color="black")
-    a4.set_title("(d) Pre-Correction Physical Screening Matrix\n(Shaded by Normalized Skill: (+) Benefit, (-) Cost)", fontweight="bold")
+    a4.set_title("(d) Raw-GCM Normalized Skill Matrix\n(+) Benefit Criteria, (-) Cost Criteria", fontweight="bold")
     fig.colorbar(im, ax=a4, shrink=0.82, label="Normalized Skill (1 = Ideal Best)")
 
     fig.savefig(fig_dir / "Fig3_bias_correction_skill.png", dpi=300)
@@ -225,7 +225,7 @@ def plot_figure_4(cfg, tab_dir, idx_dir, fig_dir):
     ax_p1.set_xticklabels(["J", "F", "M", "A", "M", "J", "J", "A", "S", "O", "N", "D"])
     ax_p1.set_ylabel(r"$\mathrm{PET}_{\mathrm{HS}} - \mathrm{PET}_{\mathrm{Th}}$ (mm mo$^{-1}$)")
     ax_p1.set_xlabel("Month")
-    ax_p1.set_title("(c) Monthly PET Formulation Sensitivity\n(Hargreaves-Samani vs. Thornthwaite)", fontweight="bold", fontsize=10.2)
+    ax_p1.set_title("(c) Monthly PET Sensitivity\nHargreaves-Samani minus Thornthwaite", fontweight="bold", fontsize=10.2)
     ax_p1.legend(fontsize=7.6, loc="lower left", framealpha=0.92)
 
     ens_w = comp_sum.groupby(["Scenario", "Window"])[["HotDays35_MAM_yr", "HotDays35_Ann_yr"]].mean()
@@ -248,7 +248,7 @@ def plot_figure_4(cfg, tab_dir, idx_dir, fig_dir):
     ax_p2.set_xticks(x_w)
     ax_p2.set_xticklabels([lbl for _, _, lbl in win_order], fontsize=8.4)
     ax_p2.set_ylabel(r"Days yr$^{-1}$ with Daily $T_{\max} > 35\,^\circ$C")
-    ax_p2.set_title(r"(d) Meteorological Heat Exposure ($T_{\max} > 35\,^\circ$C)" + "\nMar-May Window vs. Annual (Domain-Mean Daily Series)", fontweight="bold", fontsize=10.2)
+    ax_p2.set_title(r"(d) Pre-Monsoon vs. Annual Heat Exposure ($T_{\max} > 35\,^\circ$C)" + "\nDomain-Mean Daily Series (1986-2100)", fontweight="bold", fontsize=10.2)
     ax_p2.legend(fontsize=8.2, loc="upper left")
 
     fig.savefig(fig_dir / "Fig4_spei6_timeseries.png", dpi=300)
@@ -297,7 +297,7 @@ def plot_figure_5(cfg, tab_dir, fig_dir):
     a1.set_yscale("log")
     a1.set_ylim(1.0, 42.0)
     a1.set_ylabel("Compound Hot-Dry Return Period (yr, Log)")
-    a1.set_title("(a) Empirical vs. Parametric Copula Return Periods\nGCM 12-Mo Block 95% CI; Median Shows IQR", fontweight="bold", fontsize=9.8)
+    a1.set_title("(a) Empirical & Parametric Return Periods\n12-Mo Block 95% CI; Median Shows IQR", fontweight="bold", fontsize=9.8)
     a1.legend(fontsize=7.3, loc="upper left", framealpha=0.93)
 
     # Panel (b): Sklar Decomposition (Marginal Shift vs. Copula Dependence Shift)
@@ -313,7 +313,7 @@ def plot_figure_5(cfg, tab_dir, fig_dir):
     a2.set_xticklabels(["SSP2-4.5\n(2015-2100)", "SSP5-8.5\n(2015-2100)"], fontsize=9.0)
     a2.set_ylim(0, 82)
     a2.set_ylabel("Share of Joint Probability Increase (%)")
-    a2.set_title("(b) Sklar Copula Decomposition\nMarginal Warming vs. Hot-Dry Dependence", fontweight="bold", fontsize=9.8)
+    a2.set_title("(b) Sklar Decomposition of Joint Risk\nMarginal Shifts vs. Dependence Shifts", fontweight="bold", fontsize=9.8)
     a2.legend(fontsize=7.8, loc="upper right", framealpha=0.92)
 
     # Panel (c): Exploratory First-Order Markov Transitions (Mean of Per-GCM 12-Mo Block Bounds)
@@ -351,7 +351,7 @@ def plot_figure_5(cfg, tab_dir, fig_dir):
     a3.set_xticks(x_t)
     a3.set_xticklabels([lbl for _, _, lbl in trans_types], fontsize=8.2)
     a3.set_ylabel("Transition Probability (Mean Per-GCM Block CI)")
-    a3.set_title("(c) Exploratory Markov SPEI-6 Transitions\n(12-Mo Circular Block Bounds Overlap Widely)", fontweight="bold", fontsize=9.8)
+    a3.set_title("(c) Exploratory Markov SPEI-6 Transitions\nPer-GCM 12-Mo Block Bounds", fontweight="bold", fontsize=9.8)
     a3.legend(fontsize=7.8, loc="upper left", framealpha=0.92)
 
     fig.savefig(fig_dir / "Fig5_copula_return_periods.png", dpi=300)
@@ -397,7 +397,7 @@ def plot_figure_6(cfg, tab_dir, fig_dir):
     a1.set_xticklabels(x_labels, fontsize=8.0)
     a1.set_ylabel("Pooled Out-of-Sample $R^2$ (5-Fold Purged CV)")
     a1.set_ylim(-1.02, 0.90)
-    a1.set_title("(a) ERA5 & CMIP6 Operational vs. Zero-Overlap Skill\n(1-Mo Memory Overlap vs. Strict 0-Overlap Tests)", fontweight="bold", fontsize=9.8)
+    a1.set_title("(a) ERA5 & CMIP6 Forecast Skill\n1-Mo Operational vs. Zero-Overlap Horizons", fontweight="bold", fontsize=9.8)
     a1.legend(fontsize=7.6, loc="lower left", ncol=2, framealpha=0.93)
 
     piv_ma = sh_p[sh_p["Model_Config"] == "ModelA_Autoreg"].pivot_table(
@@ -409,7 +409,7 @@ def plot_figure_6(cfg, tab_dir, fig_dir):
     a2.set_yticks(y_ma)
     a2.set_yticklabels(piv_ma.index, fontsize=9.0)
     a2.set_xlabel("Share of Out-of-Sample Mean $|$SHAP$|$ (%)")
-    a2.set_title("(b) Model A Predictive Attribution\nSPEI-6 Memory (~54-59%) vs. Thermal (~25-27%)", fontweight="bold", fontsize=9.8)
+    a2.set_title("(b) Model A TreeSHAP Attribution\nSPEI-6 Memory vs. Meteorological Lags", fontweight="bold", fontsize=9.8)
     a2.legend(fontsize=7.8, loc="lower right", framealpha=0.92)
 
     mb_all = sh_p[sh_p["Model_Config"] == "ModelB_MetOnly"]
@@ -430,7 +430,7 @@ def plot_figure_6(cfg, tab_dir, fig_dir):
     a3.set_yticks(y_mb)
     a3.set_yticklabels(sub_mb.index, fontsize=9.0)
     a3.set_xlabel("Meteorological Predictive Attribution Share (%)")
-    a3.set_title("(c) Model B Predictive Attribution Robustness\nXGBoost TreeSHAP vs. Ridge Std-Coef Weights", fontweight="bold", fontsize=9.8)
+    a3.set_title("(c) Model B Meteorological Attribution\nXGBoost TreeSHAP vs. Ridge Weights", fontweight="bold", fontsize=9.8)
     a3.legend(fontsize=7.6, loc="lower right", framealpha=0.93)
 
     fig.savefig(fig_dir / "Fig6_ml_shap.png", dpi=300)

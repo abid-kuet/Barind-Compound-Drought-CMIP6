@@ -371,7 +371,7 @@ def main():
     pd.DataFrame(val_rows).to_csv(tab_dir / 'bias_correction_validation.csv', index=False)
     pd.DataFrame(split_rows).to_csv(tab_dir / 'mbcn_split_sample_validation.csv', index=False)
     pd.DataFrame(trend_rows).to_csv(tab_dir / 'bias_correction_trend_check.csv', index=False)
-    print("Completed Sliding-Window MBCn bias correction, split-sample validation, and intra-seasonal coupling check!")
+    print("Completed sliding-window MBCn bias correction and split-sample validation.")
 
 
 if __name__ == '__main__':
