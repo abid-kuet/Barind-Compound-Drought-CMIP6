@@ -182,18 +182,33 @@ def calc_kge(sim, obs):
     return 1.0 - np.sqrt((r - 1.0) ** 2 + (alpha - 1.0) ** 2 + (beta - 1.0) ** 2)
 
 
-def calc_intraseasonal_spearman(df, months=(3, 4, 5, 6, 7, 8, 9, 10)):
+def calc_intraseasonal_spearman(df, col_x='Precipitation', col_y='Tmax', months=(3, 4, 5, 6, 7, 8, 9, 10)):
     """
-    Mean within-calendar-month daily Spearman rank correlation rho(P, Tmax) across
-    warm/pre-monsoon/monsoon months (Mar-Oct). Removes the winter-cold/summer-wet
-    seasonal cycle so negative values directly measure true hot-dry land-atmosphere coupling.
+    Mean within-calendar-month daily Spearman rank correlation rho(col_x, col_y) across
+    selected months. Removes the seasonal cycle so correlations reflect true intra-monthly
+    multivariate dependence.
     """
     rhos = []
     for m in months:
         sub = df[df.index.month == m]
-        if len(sub) > 10 and sub['Precipitation'].std() > 0 and sub['Tmax'].std() > 0:
-            rhos.append(float(sub['Precipitation'].corr(sub['Tmax'], method='spearman')))
+        if len(sub) > 10 and sub[col_x].std() > 0 and sub[col_y].std() > 0:
+            rhos.append(float(sub[col_x].corr(sub[col_y], method='spearman')))
     return float(np.mean(rhos)) if rhos else np.nan
+
+
+def calc_annual_max_cdd(p_series, dry_thresh=1.0):
+    """Mean annual maximum consecutive dry days (P < dry_thresh)."""
+    cdds = []
+    for _, grp in p_series.groupby(p_series.index.year):
+        dry = (grp.values < dry_thresh).astype(int)
+        if dry.sum() == 0:
+            cdds.append(0.0)
+            continue
+        runs = np.diff(np.concatenate(([0], dry, [0])))
+        starts = np.where(runs == 1)[0]
+        ends = np.where(runs == -1)[0]
+        cdds.append(float(np.max(ends - starts)))
+    return float(np.mean(cdds)) if cdds else np.nan
 
 
 def resample_monthly(df):
@@ -217,11 +232,24 @@ def evaluate_skill(gcm, stage, mod_d, obs_d, obs_m, include_ks=False):
         row[f'{v}_bias_monthly'] = float(mm[v].mean() - om[v].mean())
     row['P_annual_mm'] = float(mm['Precipitation'].groupby(mm.index.year).sum().mean())
     row['P_maxdaily_mm'] = float(md['Precipitation'].max())
+    row['P_Rx1day_mm'] = float(md['Precipitation'].groupby(md.index.year).max().mean())
+    row['P_P95_mm'] = float(md['Precipitation'].quantile(0.95))
     row['P_drydayfrac'] = float((md['Precipitation'] < WET_THRESH).mean())
+    row['P_wetdayfrac'] = float((md['Precipitation'] >= WET_THRESH).mean())
+    row['P_CDD_max_days'] = calc_annual_max_cdd(md['Precipitation'], dry_thresh=1.0)
+    row['Tmax_P95_C'] = float(md['Tmax'].quantile(0.95))
+    md_mam = md[md.index.month.isin([3, 4, 5])]
+    row['Tmax_gt35_MAM_days'] = float((md_mam['Tmax'] > 35.0).groupby(md_mam.index.year).sum().mean())
+
+    # Full 3-variable dependence diagnostics (all-year & intra-monthly)
     row['spearman_P_Tmax_allyear'] = float(pd.Series(md['Precipitation']).corr(md['Tmax'], method='spearman'))
-    row['spearman_P_Tmax_warm_intra'] = calc_intraseasonal_spearman(md, months=(3, 4, 5, 6, 7, 8, 9, 10))
-    row['spearman_P_Tmax_mam'] = calc_intraseasonal_spearman(md, months=(3, 4, 5))
-    row['spearman_P_Tmax_jjas'] = calc_intraseasonal_spearman(md, months=(6, 7, 8, 9))
+    row['spearman_P_Tmax_warm_intra'] = calc_intraseasonal_spearman(md, 'Precipitation', 'Tmax', (3, 4, 5, 6, 7, 8, 9, 10))
+    row['spearman_P_Tmax_mam'] = calc_intraseasonal_spearman(md, 'Precipitation', 'Tmax', (3, 4, 5))
+    row['spearman_P_Tmax_jjas'] = calc_intraseasonal_spearman(md, 'Precipitation', 'Tmax', (6, 7, 8, 9))
+    row['spearman_P_Tmin_mam'] = calc_intraseasonal_spearman(md, 'Precipitation', 'Tmin', (3, 4, 5))
+    row['spearman_Tmax_Tmin_mam'] = calc_intraseasonal_spearman(md, 'Tmax', 'Tmin', (3, 4, 5))
+    row['spearman_P_Tmin_warm_intra'] = calc_intraseasonal_spearman(md, 'Precipitation', 'Tmin', (3, 4, 5, 6, 7, 8, 9, 10))
+    row['spearman_Tmax_Tmin_warm_intra'] = calc_intraseasonal_spearman(md, 'Tmax', 'Tmin', (3, 4, 5, 6, 7, 8, 9, 10))
 
     if include_ks:
         for v in VARS:
@@ -273,8 +301,9 @@ def main():
     era5_split_cal = era5_cal[era5_cal.index.year <= cal_s1]
     era5_split_val = era5_cal[era5_cal.index.year >= val_s0]
     era5_split_val_m = resample_monthly(era5_split_val)
+    era5_oos_ref_row = evaluate_skill('ERA5_OOS_Ref', 'obs_oos', era5_split_val, era5_split_val, era5_split_val_m, include_ks=True)
 
-    val_rows, split_rows, trend_rows = [era5_ref_row], [], []
+    val_rows, split_rows, trend_rows = [era5_ref_row], [era5_oos_ref_row], []
 
     for gcm in cfg['cmip6']['candidate_models']:
         raw_hist = load_gcm_sheet(gcm, 'historical', ROOT / cfg['paths']['cmip6_dir'])
@@ -305,14 +334,26 @@ def main():
 
             c_ann = float(corrected['Precipitation'].resample('YS').sum().mean())
             r_ann = float(target['Precipitation'].resample('YS').sum().mean())
+            r_p95_cal = float(raw_cal['Precipitation'].quantile(0.95))
+            c_p95_cal = float(bc_hist['Precipitation'].quantile(0.95))
+            r_p95_fut = float(target['Precipitation'].quantile(0.95))
+            c_p95_fut = float(corrected['Precipitation'].quantile(0.95))
             trend_rows.append({
                 'GCM': gcm,
                 'Scenario': scen,
                 'P_ratio_raw': r_ann / raw_cal_ann,
                 'P_ratio_corrected': c_ann / bc_cal_ann,
                 'P_ratio_diff': (c_ann / bc_cal_ann) - (r_ann / raw_cal_ann),
+                'P95_ratio_raw': r_p95_fut / r_p95_cal if r_p95_cal > 0 else np.nan,
+                'P95_ratio_corrected': c_p95_fut / c_p95_cal if c_p95_cal > 0 else np.nan,
                 'dTmax_raw': float(target['Tmax'].mean() - raw_cal['Tmax'].mean()),
                 'dTmax_corrected': float(corrected['Tmax'].mean() - bc_cal_tmax),
+                'dTmax_P95_raw': float(target['Tmax'].quantile(0.95) - raw_cal['Tmax'].quantile(0.95)),
+                'dTmax_P95_corrected': float(corrected['Tmax'].quantile(0.95) - bc_hist['Tmax'].quantile(0.95)),
+                'dCDD_raw': calc_annual_max_cdd(target['Precipitation']) - calc_annual_max_cdd(raw_cal['Precipitation']),
+                'dCDD_corrected': calc_annual_max_cdd(corrected['Precipitation']) - calc_annual_max_cdd(bc_hist['Precipitation']),
+                'MAM_rho_hist_BC': calc_intraseasonal_spearman(bc_hist, 'Precipitation', 'Tmax', (3, 4, 5)),
+                'MAM_rho_fut_BC': calc_intraseasonal_spearman(corrected, 'Precipitation', 'Tmax', (3, 4, 5)),
                 'P_hist_BC_mm': bc_cal_ann,
                 'P_fut_BC_mm': c_ann,
                 'N_days': len(corrected),

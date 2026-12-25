@@ -14,39 +14,63 @@ import yaml
 ROOT = Path(__file__).resolve().parents[2]
 
 
-def make_lagged_features(df, lags=6, include_autoreg=True):
+def make_lagged_features(df, target_col='SPEI_6', lag_start=1, lag_end=6, include_autoreg=True, pers_lag=1):
+    """
+    Build strictly lagged feature matrix predicting target_col at month t using
+    predictors from lag_start through lag_end months prior to t.
+    - Operational 1-month-ahead SPEI-6: target_col='SPEI_6', lag_start=1, lag_end=6, pers_lag=1
+      (note: months t-1..t-5 overlap with the 6-month SPEI-6 accumulation window at forecast origin t-1).
+    - Zero-overlap 6-month-ahead SPEI-6: target_col='SPEI_6', lag_start=6, lag_end=11, pers_lag=6
+      (zero months overlap with target SPEI-6 accumulation window t-5..t).
+    - Zero-overlap 1-month-ahead SPEI-1: target_col='SPEI_1', lag_start=1, lag_end=6, pers_lag=1
+      (zero months overlap with single-month target SPEI-1 at month t).
+    """
     df = df.copy()
     df['DTR'] = df['Tmax'] - df['Tmin']
     met_cols = ['Precipitation', 'Tmax', 'Tmin', 'DTR', 'PET']
 
     feats = {}
     for col in met_cols:
-        for lag in range(1, lags + 1):
+        for lag in range(lag_start, lag_end + 1):
             feats[f'{col}_lag{lag}'] = df[col].shift(lag)
 
     if include_autoreg:
-        for lag in range(1, lags + 1):
-            feats[f'SPEI_6_lag{lag}'] = df['SPEI_6'].shift(lag)
+        for lag in range(lag_start, lag_end + 1):
+            feats[f'{target_col}_lag{lag}'] = df[target_col].shift(lag)
 
     feats['sin_month'] = np.sin(2.0 * np.pi * df.index.month / 12.0)
     feats['cos_month'] = np.cos(2.0 * np.pi * df.index.month / 12.0)
 
     X = pd.DataFrame(feats, index=df.index)
-    y = df['SPEI_6']
-    y_pers = df['SPEI_6'].shift(1)
+    y = df[target_col]
+    y_pers = df[target_col].shift(pers_lag)
     valid = X.notna().all(axis=1) & y.notna() & y_pers.notna()
     return X[valid], y[valid], y_pers[valid]
 
 
-def run_purged_cv(X, y, y_pers, xgb_params, n_splits=5, purge_months=6, seed=42):
+def aggregate_by_variable(imp_series):
+    def base_name(col):
+        if col in ('sin_month', 'cos_month'):
+            return 'AnnualCycle'
+        return col.rsplit('_lag', 1)[0]
+
+    grp = imp_series.groupby(imp_series.index.map(base_name)).sum()
+    return grp / grp.sum() if grp.sum() > 0 else grp
+
+
+def run_purged_cv(X, y, y_pers, xgb_params, n_splits=5, purge_months=6, seed=42, compute_shap=True):
     tscv = TimeSeriesSplit(n_splits=n_splits)
     splits = list(tscv.split(X))
 
     y_true_all, y_xgb_all, y_ridge_all, y_rf_all, y_pers_all = [], [], [], [], []
-    shap_blocks, va_idx_blocks, fold_records = [], [], []
+    shap_blocks, ridge_coef_blocks, va_idx_blocks, fold_records = [], [], [], []
 
     for k, (tr, va) in enumerate(splits, start=1):
-        tr_clean = tr[:-purge_months] if len(tr) > purge_months + 24 else tr
+        # Strictly enforce purge buffer (never silently disabled)
+        assert len(tr) > purge_months + 24, (
+            f"Fold {k} training block too short ({len(tr)}) to enforce {purge_months}-month purge!"
+        )
+        tr_clean = tr[:-purge_months]
         X_tr, y_tr = X.iloc[tr_clean], y.iloc[tr_clean]
         X_va, truth = X.iloc[va], y.iloc[va].values
         pers = y_pers.iloc[va].values
@@ -56,13 +80,14 @@ def run_purged_cv(X, y, y_pers, xgb_params, n_splits=5, purge_months=6, seed=42)
         model_xgb.fit(X_tr, y_tr)
         pred_xgb = model_xgb.predict(X_va)
 
-        # 2. Ridge Regression (linear regularized baseline)
+        # 2. Regularized Ridge Regression (standardized linear baseline)
         model_ridge = Pipeline([
             ('scaler', StandardScaler()),
             ('ridge', Ridge(alpha=25.0)),
         ])
         model_ridge.fit(X_tr, y_tr)
         pred_ridge = model_ridge.predict(X_va)
+        ridge_coef_blocks.append(np.abs(model_ridge.named_steps['ridge'].coef_))
 
         # 3. Regularized Random Forest
         model_rf = RandomForestRegressor(
@@ -84,6 +109,7 @@ def run_purged_cv(X, y, y_pers, xgb_params, n_splits=5, purge_months=6, seed=42)
             'Train_End': str(X.index[tr_clean[-1]].date()),
             'Val_Start': str(X.index[va[0]].date()),
             'Val_End': str(X.index[va[-1]].date()),
+            'Purge_Gap_Months': int(purge_months),
             'N_Train': len(tr_clean),
             'N_Val': len(va),
             'R2_XGB': float(r2_score(truth, pred_xgb)),
@@ -91,11 +117,13 @@ def run_purged_cv(X, y, y_pers, xgb_params, n_splits=5, purge_months=6, seed=42)
             'R2_RF': float(r2_score(truth, pred_rf)),
             'R2_Persistence': float(r2_score(truth, pers)),
             'MAE_XGB': float(mean_absolute_error(truth, pred_xgb)),
+            'MAE_Ridge': float(mean_absolute_error(truth, pred_ridge)),
             'MAE_Persistence': float(mean_absolute_error(truth, pers)),
         })
 
-        explainer = shap.TreeExplainer(model_xgb)
-        shap_blocks.append(np.asarray(explainer.shap_values(X_va)))
+        if compute_shap:
+            explainer = shap.TreeExplainer(model_xgb)
+            shap_blocks.append(np.asarray(explainer.shap_values(X_va)))
         va_idx_blocks.append(va)
 
     yt = np.concatenate(y_true_all)
@@ -103,22 +131,33 @@ def run_purged_cv(X, y, y_pers, xgb_params, n_splits=5, purge_months=6, seed=42)
     yp_ridge = np.concatenate(y_ridge_all)
     yp_rf = np.concatenate(y_rf_all)
     y_p = np.concatenate(y_pers_all)
-    sv_all = np.vstack(shap_blocks)
     y_oos = y.iloc[np.concatenate(va_idx_blocks)]
 
-    imp_glob = pd.Series(np.abs(sv_all).mean(axis=0), index=X.columns)
+    n_oos = len(y_oos)
     m_mod = y_oos.values <= -1.0
     m_sev = y_oos.values <= -1.5
-    imp_t10 = pd.Series(np.abs(sv_all[m_mod]).mean(axis=0), index=X.columns) if m_mod.sum() >= 3 else imp_glob
-    imp_t15 = pd.Series(np.abs(sv_all[m_sev]).mean(axis=0), index=X.columns) if m_sev.sum() >= 3 else imp_t10
+    n_mod = int(m_mod.sum())
+    n_sev = int(m_sev.sum())
+
+    ridge_imp = pd.Series(np.mean(ridge_coef_blocks, axis=0), index=X.columns)
+
+    imp_glob, imp_t10, imp_t15 = None, None, None
+    if compute_shap:
+        sv_all = np.vstack(shap_blocks)
+        imp_glob = pd.Series(np.abs(sv_all).mean(axis=0), index=X.columns)
+        imp_t10 = pd.Series(np.abs(sv_all[m_mod]).mean(axis=0), index=X.columns) if n_mod >= 5 else imp_glob
+        imp_t15 = pd.Series(np.abs(sv_all[m_sev]).mean(axis=0), index=X.columns) if n_sev >= 5 else imp_t10
 
     tr_last, _ = splits[-1]
-    tr_last_clean = tr_last[:-purge_months] if len(tr_last) > purge_months + 24 else tr_last
+    tr_last_clean = tr_last[:-purge_months]
     m_last = xgb.XGBRegressor(**xgb_params)
     m_last.fit(X.iloc[tr_last_clean], y.iloc[tr_last_clean])
     r2_tr = float(r2_score(y.iloc[tr_last_clean], m_last.predict(X.iloc[tr_last_clean])))
 
     metrics = {
+        'N_OOS_Total': n_oos,
+        'N_Tail_le_m1p0': n_mod,
+        'N_Tail_le_m1p5': n_sev,
         'R2_cv_pooled': float(r2_score(yt, yp_xgb)),
         'RMSE_cv_pooled': float(np.sqrt(mean_squared_error(yt, yp_xgb))),
         'MAE_cv_pooled': float(mean_absolute_error(yt, yp_xgb)),
@@ -132,17 +171,7 @@ def run_purged_cv(X, y, y_pers, xgb_params, n_splits=5, purge_months=6, seed=42)
         'MAE_persistence_pooled': float(mean_absolute_error(yt, y_p)),
         'R2_train_lastfold': r2_tr,
     }
-    return metrics, fold_records, imp_glob, imp_t10, imp_t15
-
-
-def aggregate_by_variable(imp_series):
-    def base_name(col):
-        if col in ('sin_month', 'cos_month'):
-            return 'AnnualCycle'
-        return col.rsplit('_lag', 1)[0]
-
-    grp = imp_series.groupby(imp_series.index.map(base_name)).sum()
-    return grp / grp.sum() if grp.sum() > 0 else grp
+    return metrics, fold_records, imp_glob, imp_t10, imp_t15, ridge_imp
 
 
 def main():
@@ -168,18 +197,20 @@ def main():
         verbosity=0,
     )
 
-    perf_rows, shap_rows, fold_rows = [], [], []
+    perf_rows, shap_rows, ridge_attr_rows, fold_rows = [], [], [], []
+    zero6_rows, zero1_rows = [], []
 
     for gcm in top5:
         for scen in ['historical', 'ssp245', 'ssp585']:
             df = pd.read_csv(idx_dir / f'{gcm}_{scen}_drought_indices.csv', parse_dates=['Date']).set_index('Date').sort_index()
             df = df[(df.index.year >= y0) & (df.index.year <= y1)] if scen == 'historical' else df[(df.index.year >= f0) & (df.index.year <= f1)]
 
-            Xa, ya, ypa = make_lagged_features(df, lags=lags, include_autoreg=True)
-            ma, folds_a, ga, t10a, t15a = run_purged_cv(Xa, ya, ypa, params, n_splits=n_folds, purge_months=purge, seed=seed)
+            # 1. Operational 1-month-ahead SPEI-6 (Model A: Autoreg+Met; Model B: Met-Only)
+            Xa, ya, ypa = make_lagged_features(df, 'SPEI_6', lag_start=1, lag_end=lags, include_autoreg=True, pers_lag=1)
+            ma, folds_a, ga, t10a, t15a, ra = run_purged_cv(Xa, ya, ypa, params, n_splits=n_folds, purge_months=purge, seed=seed, compute_shap=True)
 
-            Xb, yb, ypb = make_lagged_features(df, lags=lags, include_autoreg=False)
-            mb, _, gb, t10b, t15b = run_purged_cv(Xb, yb, ypb, params, n_splits=n_folds, purge_months=purge, seed=seed)
+            Xb, yb, ypb = make_lagged_features(df, 'SPEI_6', lag_start=1, lag_end=lags, include_autoreg=False, pers_lag=1)
+            mb, _, gb, t10b, t15b, rb = run_purged_cv(Xb, yb, ypb, params, n_splits=n_folds, purge_months=purge, seed=seed, compute_shap=True)
 
             if gcm == top5[0]:
                 for fr in folds_a:
@@ -187,6 +218,9 @@ def main():
 
             perf_rows.append({
                 'GCM': gcm, 'Scenario': scen, 'N_Samples': len(Xa),
+                'N_OOS_Total': ma['N_OOS_Total'],
+                'N_Tail_le_m1p0': ma['N_Tail_le_m1p0'],
+                'N_Tail_le_m1p5': ma['N_Tail_le_m1p5'],
                 'ModelA_XGB_R2_cv': ma['R2_cv_pooled'],
                 'ModelA_XGB_RMSE_cv': ma['RMSE_cv_pooled'],
                 'ModelA_XGB_MAE_cv': ma['MAE_cv_pooled'],
@@ -203,11 +237,21 @@ def main():
                 'ModelB_XGB_MAE_cv': mb['MAE_cv_pooled'],
                 'ModelB_XGB_Train_R2': mb['R2_train_lastfold'],
                 'ModelB_Ridge_R2_cv': mb['R2_ridge_pooled'],
+                'ModelB_Ridge_MAE_cv': mb['MAE_ridge_pooled'],
                 'ModelB_RF_R2_cv': mb['R2_rf_pooled'],
+                'ModelB_RF_MAE_cv': mb['MAE_rf_pooled'],
             })
 
-            for tag, ig, it10, it15 in [('ModelA_Autoreg', ga, t10a, t15a), ('ModelB_MetOnly', gb, t10b, t15b)]:
-                sg, st10, st15 = aggregate_by_variable(ig), aggregate_by_variable(it10), aggregate_by_variable(it15)
+            for tag, ig, it10, it15, ir in [
+                ('ModelA_Autoreg', ga, t10a, t15a, ra),
+                ('ModelB_MetOnly', gb, t10b, t15b, rb),
+            ]:
+                sg, st10, st15, sr = (
+                    aggregate_by_variable(ig),
+                    aggregate_by_variable(it10),
+                    aggregate_by_variable(it15),
+                    aggregate_by_variable(ir),
+                )
                 for v in sg.index:
                     shap_rows.append({
                         'GCM': gcm, 'Scenario': scen, 'Model_Config': tag,
@@ -216,37 +260,80 @@ def main():
                         'SHAP_Share_Tail_le_m1p0': float(st10[v]),
                         'SHAP_Share_Tail_le_m1p5': float(st15[v]),
                     })
+                    ridge_attr_rows.append({
+                        'GCM': gcm, 'Scenario': scen, 'Model_Config': tag,
+                        'Variable': v,
+                        'Ridge_StdCoef_Share': float(sr[v]),
+                    })
+
+            # 2. Strict Zero-Overlap 6-Month-Ahead SPEI-6 Forecast (predictors t-6..t-11 -> target SPEI-6 at t)
+            Xz6, yz6, ypz6 = make_lagged_features(df, 'SPEI_6', lag_start=6, lag_end=11, include_autoreg=False, pers_lag=6)
+            mz6, _, _, _, _, _ = run_purged_cv(Xz6, yz6, ypz6, params, n_splits=n_folds, purge_months=purge, seed=seed, compute_shap=False)
+            zero6_rows.append({
+                'GCM': gcm, 'Scenario': scen, 'N_Samples': len(Xz6),
+                'Ridge_R2_cv': mz6['R2_ridge_pooled'], 'Ridge_MAE_cv': mz6['MAE_ridge_pooled'],
+                'XGB_R2_cv': mz6['R2_cv_pooled'], 'XGB_MAE_cv': mz6['MAE_cv_pooled'],
+                'RF_R2_cv': mz6['R2_rf_pooled'], 'RF_MAE_cv': mz6['MAE_rf_pooled'],
+                'Persistence6mo_R2': mz6['R2_persistence_pooled'], 'Persistence6mo_MAE': mz6['MAE_persistence_pooled'],
+            })
+
+            # 3. Strict Zero-Overlap 1-Month-Ahead SPEI-1 Forecast (predictors t-1..t-6 -> single-month SPEI-1 at t)
+            Xz1, yz1, ypz1 = make_lagged_features(df, 'SPEI_1', lag_start=1, lag_end=lags, include_autoreg=False, pers_lag=1)
+            mz1, _, _, _, _, _ = run_purged_cv(Xz1, yz1, ypz1, params, n_splits=n_folds, purge_months=purge, seed=seed, compute_shap=False)
+            zero1_rows.append({
+                'GCM': gcm, 'Scenario': scen, 'N_Samples': len(Xz1),
+                'Ridge_R2_cv': mz1['R2_ridge_pooled'], 'Ridge_MAE_cv': mz1['MAE_ridge_pooled'],
+                'XGB_R2_cv': mz1['R2_cv_pooled'], 'XGB_MAE_cv': mz1['MAE_cv_pooled'],
+                'RF_R2_cv': mz1['R2_rf_pooled'], 'RF_MAE_cv': mz1['MAE_rf_pooled'],
+                'Persistence1mo_R2': mz1['R2_persistence_pooled'], 'Persistence1mo_MAE': mz1['MAE_persistence_pooled'],
+            })
 
     df_perf = pd.DataFrame(perf_rows)
     df_shap = pd.DataFrame(shap_rows)
+    df_ridge = pd.DataFrame(ridge_attr_rows)
+    df_z6 = pd.DataFrame(zero6_rows)
+    df_z1 = pd.DataFrame(zero1_rows)
+
     df_perf.to_csv(tab_dir / 'ml_purged_cv_and_persistence.csv', index=False)
     df_shap.to_csv(tab_dir / 'ml_shap_global_vs_tail.csv', index=False)
+    df_ridge.to_csv(tab_dir / 'ml_ridge_attribution_shares.csv', index=False)
     pd.DataFrame(fold_rows).to_csv(tab_dir / 'ml_purged_fold_schedule.csv', index=False)
+    df_z6.to_csv(tab_dir / 'ml_zero_overlap_6mo_forecast.csv', index=False)
+    df_z1.to_csv(tab_dir / 'ml_zero_overlap_spei1_forecast.csv', index=False)
 
     # Multi-model ensemble benchmark summary
     bm = df_perf.groupby('Scenario')[[
+        'N_OOS_Total', 'N_Tail_le_m1p0', 'N_Tail_le_m1p5',
         'Persistence_R2', 'ModelA_Ridge_R2_cv', 'ModelA_RF_R2_cv', 'ModelA_XGB_R2_cv', 'ModelA_XGB_Train_R2',
         'ModelB_Ridge_R2_cv', 'ModelB_RF_R2_cv', 'ModelB_XGB_R2_cv', 'ModelB_XGB_Train_R2'
     ]].mean().round(4)
     bm.to_csv(tab_dir / 'ml_multimodel_benchmark_summary.csv')
-    print("=== MULTI-MODEL PURGED CV BENCHMARK (Top-5 Ensemble Mean R2) ===")
+    print("=== 1. OPERATIONAL 1-MONTH-AHEAD SPEI-6 BENCHMARK (Top-5 Mean) ===")
     print(bm.to_string())
 
-    # Grouped collinearity summary
+    print("\n=== 2. ZERO-OVERLAP 6-MONTH-AHEAD SPEI-6 (t-6..t-11 -> t) ===")
+    print(df_z6.groupby('Scenario')[['Ridge_R2_cv', 'XGB_R2_cv', 'RF_R2_cv', 'Persistence6mo_R2', 'Ridge_MAE_cv', 'XGB_MAE_cv', 'RF_MAE_cv', 'Persistence6mo_MAE']].mean().round(3).to_string())
+
+    print("\n=== 3. ZERO-OVERLAP 1-MONTH-AHEAD SPEI-1 (t-1..t-6 -> SPEI-1_t) ===")
+    print(df_z1.groupby('Scenario')[['Ridge_R2_cv', 'XGB_R2_cv', 'RF_R2_cv', 'Persistence1mo_R2', 'Ridge_MAE_cv', 'XGB_MAE_cv', 'RF_MAE_cv', 'Persistence1mo_MAE']].mean().round(3).to_string())
+
+    # Grouped collinearity summary (XGBoost TreeSHAP + Ridge Standardized Coef Comparison)
     thermal_set = {'Tmax', 'Tmin', 'DTR', 'PET'}
-    df_shap['Predictor_Group'] = df_shap['Variable'].map(
-        lambda v: 'Thermal_Evaporative_Group (Tmax+Tmin+DTR+PET)' if v in thermal_set
-        else ('Moisture_Supply_Group (Precipitation)' if v == 'Precipitation'
-              else ('Autoregressive_Memory_Group (SPEI_6_lags)' if v == 'SPEI_6' else 'Annual_Cycle_Group'))
-    )
+    for frame in (df_shap, df_ridge):
+        frame['Predictor_Group'] = frame['Variable'].map(
+            lambda v: 'Thermal_Evaporative_Group (Tmax+Tmin+DTR+PET)' if v in thermal_set
+            else ('Moisture_Supply_Group (Precipitation)' if v == 'Precipitation'
+                  else ('Autoregressive_Memory_Group (SPEI_6_lags)' if v == 'SPEI_6' else 'Annual_Cycle_Group'))
+        )
     grp = df_shap.groupby(['Model_Config', 'Scenario', 'GCM', 'Predictor_Group'])[['SHAP_Share_Global', 'SHAP_Share_Tail_le_m1p5']].sum().reset_index()
     grp_ens = grp.groupby(['Model_Config', 'Scenario', 'Predictor_Group'])[['SHAP_Share_Global', 'SHAP_Share_Tail_le_m1p5']].agg(['mean', 'std']).reset_index()
     grp_ens.columns = ['Model_Config', 'Scenario', 'Predictor_Group', 'Global_Mean', 'Global_SD', 'Tail_Mean', 'Tail_SD']
     grp_ens.to_csv(tab_dir / 'ml_shap_grouped_collinearity.csv', index=False)
 
-    print("\n=== MODEL B (MET-ONLY) TREESHAP SHARES (%) ===")
-    mb_s = df_shap[df_shap['Model_Config'] == 'ModelB_MetOnly'].groupby(['Scenario', 'Variable'])[['SHAP_Share_Global', 'SHAP_Share_Tail_le_m1p0', 'SHAP_Share_Tail_le_m1p5']].mean() * 100.0
-    print(mb_s.round(2).to_string())
+    print("\n=== 4. MODEL B PREDICTIVE ATTRIBUTION: XGBoost TreeSHAP vs. RIDGE STD-COEF (%) ===")
+    xgb_g = df_shap[df_shap['Model_Config'] == 'ModelB_MetOnly'].groupby(['Scenario', 'Predictor_Group'])[['SHAP_Share_Global', 'SHAP_Share_Tail_le_m1p5']].sum() / 5.0 * 100.0
+    rdg_g = df_ridge[df_ridge['Model_Config'] == 'ModelB_MetOnly'].groupby(['Scenario', 'Predictor_Group'])[['Ridge_StdCoef_Share']].sum() / 5.0 * 100.0
+    print(xgb_g.join(rdg_g).round(2).to_string())
 
 
 if __name__ == '__main__':

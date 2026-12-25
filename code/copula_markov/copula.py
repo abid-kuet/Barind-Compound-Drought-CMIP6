@@ -162,23 +162,20 @@ def main():
     tab_dir = out_root / 'tables'
     tab_dir.mkdir(parents=True, exist_ok=True)
 
-    era5 = pd.read_csv(idx_dir / 'ERA5_daily.csv', parse_dates=['date']).set_index('date')
-    era5 = era5[(era5.index.year >= y0) & (era5.index.year <= y1)]
-    tmax_p90_fixed = float(era5['Tmax'].quantile(0.90))
-    tmax_p90_month = era5.groupby(era5.index.month)['Tmax'].quantile(0.90).to_dict()
-    tmax_mean_month = era5.groupby(era5.index.month)['Tmax'].mean().to_dict()
-
-    hist_t90_gcm = {}
-    for gcm in top5:
-        h = pd.read_csv(idx_dir / f'{gcm}_historical_drought_indices.csv', parse_dates=['Date']).set_index('Date')
-        h = h[(h.index.year >= y0) & (h.index.year <= y1)][['Tmax', 'SPEI_6']].dropna()
-        hist_t90_gcm[gcm] = float(np.quantile(h['Tmax'], 0.90))
+    # Monthly mean daily Tmax reference from ERA5 (1986-2014) -> exact P90 = 33.4935 deg C
+    era5_m = pd.read_csv(idx_dir / 'ERA5_monthly_indices.csv', parse_dates=['date']).set_index('date')
+    era5_m = era5_m[(era5_m.index.year >= y0) & (era5_m.index.year <= y1)]
+    tmax_p90_fixed = float(era5_m['Tmax'].quantile(0.90))
+    tmax_p90_month = era5_m.groupby(era5_m.index.month)['Tmax'].quantile(0.90).to_dict()
+    tmax_mean_month = era5_m.groupby(era5_m.index.month)['Tmax'].mean().to_dict()
+    print(f"ERA5 Monthly-Mean Daily Tmax P90 (1986-2014, N={len(era5_m)} mo): {tmax_p90_fixed:.4f} deg C")
 
     rng = np.random.default_rng(42)
-    diag_rows, fam_rows = [], []
+    diag_rows, fam_rows, ens_stat_rows = [], [], []
 
     for scen in ['historical', 'ssp245', 'ssp585']:
         gcm_frames = []
+        gcm_scen_rows = []
         for gcm in top5:
             df = pd.read_csv(idx_dir / f'{gcm}_{scen}_drought_indices.csv', parse_dates=['Date']).set_index('Date')
             df = df[(df.index.year >= y0) & (df.index.year <= y1)] if scen == 'historical' else df[(df.index.year >= f0) & (df.index.year <= f1)]
@@ -203,6 +200,7 @@ def main():
             best_an, _ = fit_copula_families(u_an, v, families)
             tau_an, p_an = stats.kendalltau(u_an, v)
 
+            # Consistent fixed ERA5 monthly P90 threshold used for empirical, bootstrap, AND parametric copula
             ev_fix = df['Hot_Fixed'] & (df['SPEI_6'] <= -1.5)
             ev_cm = df['Hot_CalMonth'] & (df['SPEI_6'] <= -1.5)
             df_mam = df[df.index.month.isin([3, 4, 5])]
@@ -213,14 +211,14 @@ def main():
             n_ep, dur_ep = count_episodes(ev_fix.values)
             rp_cm = (len(df) / 12.0) / ev_cm.sum() if ev_cm.sum() > 0 else np.inf
 
-            t90_g = hist_t90_gcm[gcm]
-            u0 = float(np.clip((df['Tmax'] <= t90_g).mean(), 0.001, 0.999))
+            u0 = float(np.clip((df['Tmax'] <= tmax_p90_fixed).mean(), 0.001, 0.999))
             v0 = float(np.clip((-df['SPEI_6'] <= 1.5).mean(), 0.001, 0.999))
             c_uv = eval_copula_cdf(best['family'], best['theta'], u0, v0)
             rp_param = (1.0 / 12.0) / max(1.0 - u0 - v0 + c_uv, 1e-6)
 
-            diag_rows.append({
+            rec = {
                 'GCM': gcm, 'Scenario': scen, 'N_Months': len(df),
+                'Tmax_P90_Threshold_C': tmax_p90_fixed,
                 'Lag1_r1_SPEI6': r1, 'N_eff': n_eff,
                 'Copula_Family': best['family'], 'Theta': best['theta'],
                 'Kendall_Tau': float(tau), 'Tau_pvalue': float(p_tau), 'Tau_pvalue_Neff': p_neff,
@@ -232,9 +230,41 @@ def main():
                 'Deseas_Tau': float(tau_an), 'Deseas_Tau_p': float(p_an),
                 'N_Events_CalMonth': int(ev_cm.sum()), 'RP_CalMonth_yr': rp_cm,
                 'MAM_Compound_Pct': float(ev_mam.mean() * 100.0),
-            })
+            }
+            diag_rows.append(rec)
+            gcm_scen_rows.append(rec)
 
-        # Pooled ensemble across the 5 GCMs (block bootstrap resampled strictly within each GCM)
+        # Primary GCM-wise ensemble summary (Median, IQR, Min-Max) + EC-Earth family sensitivity
+        gdf = pd.DataFrame(gcm_scen_rows).set_index('GCM')
+        ec_avg_fix = 0.5 * (gdf.loc['EC-Earth3-Veg', 'RP_Fixed_yr'] + gdf.loc['EC-Earth3', 'RP_Fixed_yr'])
+        ec_avg_par = 0.5 * (gdf.loc['EC-Earth3-Veg', 'RP_Parametric_Copula_yr'] + gdf.loc['EC-Earth3', 'RP_Parametric_Copula_yr'])
+        ec_avg_cm = 0.5 * (gdf.loc['EC-Earth3-Veg', 'RP_CalMonth_yr'] + gdf.loc['EC-Earth3', 'RP_CalMonth_yr'])
+        fam4_fix = np.array([ec_avg_fix, gdf.loc['MPI-ESM1-2-LR', 'RP_Fixed_yr'], gdf.loc['BCC-CSM2-MR', 'RP_Fixed_yr'], gdf.loc['NorESM2-MM', 'RP_Fixed_yr']])
+        fam4_par = np.array([ec_avg_par, gdf.loc['MPI-ESM1-2-LR', 'RP_Parametric_Copula_yr'], gdf.loc['BCC-CSM2-MR', 'RP_Parametric_Copula_yr'], gdf.loc['NorESM2-MM', 'RP_Parametric_Copula_yr']])
+        fam4_cm = np.array([ec_avg_cm, gdf.loc['MPI-ESM1-2-LR', 'RP_CalMonth_yr'], gdf.loc['BCC-CSM2-MR', 'RP_CalMonth_yr'], gdf.loc['NorESM2-MM', 'RP_CalMonth_yr']])
+
+        ens_stat_rows.append({
+            'Scenario': scen,
+            'RP_Fixed_Median_5GCM': float(gdf['RP_Fixed_yr'].median()),
+            'RP_Fixed_Q25_5GCM': float(gdf['RP_Fixed_yr'].quantile(0.25)),
+            'RP_Fixed_Q75_5GCM': float(gdf['RP_Fixed_yr'].quantile(0.75)),
+            'RP_Fixed_Min_5GCM': float(gdf['RP_Fixed_yr'].min()),
+            'RP_Fixed_Max_5GCM': float(gdf['RP_Fixed_yr'].max()),
+            'RP_Param_Median_5GCM': float(gdf['RP_Parametric_Copula_yr'].median()),
+            'RP_Param_Min_5GCM': float(gdf['RP_Parametric_Copula_yr'].min()),
+            'RP_Param_Max_5GCM': float(gdf['RP_Parametric_Copula_yr'].max()),
+            'RP_CalMonth_Median_5GCM': float(gdf['RP_CalMonth_yr'].median()),
+            'RP_Fixed_Median_Drop_ECEarth3Veg': float(gdf.drop('EC-Earth3-Veg')['RP_Fixed_yr'].median()),
+            'RP_Fixed_Median_Drop_ECEarth3': float(gdf.drop('EC-Earth3')['RP_Fixed_yr'].median()),
+            'RP_Fixed_Median_4Family': float(np.median(fam4_fix)),
+            'RP_Param_Median_4Family': float(np.median(fam4_par)),
+            'RP_CalMonth_Median_4Family': float(np.median(fam4_cm)),
+            'Kendall_Tau_Median_5GCM': float(gdf['Kendall_Tau'].median()),
+            'Kendall_Tau_Min_5GCM': float(gdf['Kendall_Tau'].min()),
+            'Kendall_Tau_Max_5GCM': float(gdf['Kendall_Tau'].max()),
+        })
+
+        # Supplementary Pooled-Ensemble Diagnostic (using the EXACT SAME fixed ERA5 P90 threshold everywhere)
         pooled = pd.concat([d for _, d in gcm_frames], axis=0)
         u_p = pseudo_obs(pooled['Tmax'].values)
         v_p = pseudo_obs(-pooled['SPEI_6'].values)
@@ -260,16 +290,17 @@ def main():
         n_ep_p, dur_ep_p = count_episodes(ev_fix_p.values)
         rp_cm_p = (len(pooled) / 12.0) / ev_cm_p.sum()
 
-        u0_p = float(np.clip(np.mean([(d['Tmax'] <= hist_t90_gcm[g]).mean() for g, d in gcm_frames]), 0.001, 0.999))
-        v0_p = float(np.clip(np.mean([(-d['SPEI_6'] <= 1.5).mean() for _, d in gcm_frames]), 0.001, 0.999))
+        # Consistent fixed ERA5 threshold for BOTH parametric copula and pooled block bootstrap!
+        u0_p = float(np.clip((pooled['Tmax'] <= tmax_p90_fixed).mean(), 0.001, 0.999))
+        v0_p = float(np.clip((-pooled['SPEI_6'] <= 1.5).mean(), 0.001, 0.999))
         c_uv_p = eval_copula_cdf(best_p['family'], best_p['theta'], u0_p, v0_p)
         rp_param_p = (1.0 / 12.0) / max(1.0 - u0_p - v0_p + c_uv_p, 1e-6)
 
         rps_boot = []
         for _ in range(n_boot):
             tot_k, tot_n = 0.0, 0
-            for g, d in gcm_frames:
-                ind_g = ((d['Tmax'] > hist_t90_gcm[g]) & (d['SPEI_6'] <= -1.5)).values.astype(float)
+            for _, d in gcm_frames:
+                ind_g = (d['Hot_Fixed'] & (d['SPEI_6'] <= -1.5)).values.astype(float)
                 ng = len(ind_g)
                 nb = int(np.ceil(ng / block_len))
                 idx = rng.choice(np.arange(0, ng - block_len + 1), size=nb, replace=True)
@@ -282,6 +313,7 @@ def main():
 
         diag_rows.append({
             'GCM': 'ENSEMBLE', 'Scenario': scen, 'N_Months': len(pooled),
+            'Tmax_P90_Threshold_C': tmax_p90_fixed,
             'Lag1_r1_SPEI6': float(np.mean(r1_list)), 'N_eff': neff_tot,
             'Copula_Family': best_p['family'], 'Theta': best_p['theta'],
             'Kendall_Tau': float(tau_p), 'Tau_pvalue': float(p_tau_p), 'Tau_pvalue_Neff': p_neff_p,
@@ -295,9 +327,16 @@ def main():
             'MAM_Compound_Pct': float(ev_mam_p.mean() * 100.0),
         })
 
+    df_diag = pd.DataFrame(diag_rows)
+    df_ens = pd.DataFrame(ens_stat_rows)
     pd.DataFrame(fam_rows).to_csv(tab_dir / 'copula_family_selection.csv', index=False)
-    pd.DataFrame(diag_rows).to_csv(tab_dir / 'copula_enhanced_diagnostics.csv', index=False)
-    print("Completed bivariate copula modeling and return period diagnostics.")
+    df_diag.to_csv(tab_dir / 'copula_enhanced_diagnostics.csv', index=False)
+    df_ens.to_csv(tab_dir / 'copula_gcm_ensemble_summary.csv', index=False)
+
+    print("\n=== PRIMARY GCM-WISE COPULA ENSEMBLE SUMMARY (Median / IQR / 4-Family Sensitivity) ===")
+    print(df_ens[['Scenario', 'RP_Fixed_Median_5GCM', 'RP_Fixed_Q25_5GCM', 'RP_Fixed_Q75_5GCM', 'RP_Fixed_Min_5GCM', 'RP_Fixed_Max_5GCM', 'RP_Param_Median_5GCM', 'RP_Fixed_Median_4Family', 'RP_CalMonth_Median_5GCM']].round(2).to_string(index=False))
+    print("\n=== SUPPLEMENTARY POOLED ENSEMBLE (Consistent 33.49 C Threshold for Point + Param + Bootstrap) ===")
+    print(df_diag[df_diag['GCM'] == 'ENSEMBLE'][['Scenario', 'Copula_Family', 'Theta', 'Kendall_Tau', 'Tau_pvalue_Neff', 'RP_Fixed_yr', 'RP_Parametric_Copula_yr', 'CI_Block_Lo', 'CI_Block_Hi', 'RP_CalMonth_yr']].round(3).to_string(index=False))
 
 
 if __name__ == '__main__':

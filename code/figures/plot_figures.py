@@ -211,7 +211,7 @@ def plot_figure_3(cfg, tab_dir, idx_dir, fig_dir):
     ax_p2.set_xticks(x_w)
     ax_p2.set_xticklabels([lbl for _, _, lbl in win_order], fontsize=7.6)
     ax_p2.set_ylabel(r"Days yr$^{-1}$ with $T_{\max} > 35\,^\circ$C")
-    ax_p2.set_title(r"(d) Spikelet-Sterility Heat Threshold Exceedance ($T_{\max} > 35\,^\circ$C)" + "\nDuring Pre-Monsoon Boro Reproductive Window vs. Annual", fontweight="bold", fontsize=8.9)
+    ax_p2.set_title(r"(d) Pre-Monsoon Heat-Exposure Exceedance ($T_{\max} > 35\,^\circ$C)" + "\nMar-May Boro Window vs. Annual Total (Domain-Mean Daily Series)", fontweight="bold", fontsize=8.8)
     ax_p2.legend(fontsize=7.2, loc="upper left")
 
     fig.savefig(fig_dir / "Fig4_spei6_timeseries.png", dpi=300)
@@ -220,34 +220,47 @@ def plot_figure_3(cfg, tab_dir, idx_dir, fig_dir):
 
 def plot_figure_4(cfg, tab_dir, fig_dir):
     cop = pd.read_csv(tab_dir / "copula_enhanced_diagnostics.csv")
+    ens_c = pd.read_csv(tab_dir / "copula_gcm_ensemble_summary.csv").set_index("Scenario")
     sel = pd.read_csv(tab_dir / "copula_family_selection.csv")
     mk_tr = pd.read_csv(tab_dir / "markov_transitions.csv")
     top5 = cfg["cmip6"]["selected_top5"]
-    order = top5 + ["ENSEMBLE"]
+    order = top5 + ["5-GCM Median", "Pooled (Sens.)"]
 
-    fig, (a1, a2, a3) = plt.subplots(1, 3, figsize=(15.2, 4.8), gridspec_kw={"width_ratios": [1.3, 0.95, 1.1]})
+    fig, (a1, a2, a3) = plt.subplots(1, 3, figsize=(15.6, 5.0), gridspec_kw={"width_ratios": [1.4, 0.9, 1.1]})
     w = 0.26
     for i, sc in enumerate(["historical", "ssp245", "ssp585"]):
-        s = cop[cop["Scenario"] == sc].set_index("GCM").reindex(order)
-        x = np.arange(len(order)) + (i - 1) * w
-        lo = np.clip(s["RP_Fixed_yr"] - s["CI_Block_Lo"], 0, None)
-        hi = np.clip(s["CI_Block_Hi"] - s["RP_Fixed_yr"], 0, None)
-        a1.bar(x, s["RP_Fixed_yr"], w, yerr=[lo, hi], capsize=2.0, color=SCEN_COLOR[sc], edgecolor="k", lw=0.4,
-               label=f"{SCEN_LABEL[sc]} (Empirical Fixed $P_{{90}}$)")
-        a1.scatter(x, s["RP_Parametric_Copula_yr"], marker="o", s=22, color="#00ffff", edgecolor="k", lw=0.5, zorder=6,
-                   label="Parametric Copula Eq. (6)" if i == 0 else None)
-        a1.scatter(x, s["RP_CalMonth_yr"], marker="D", s=22, color="#ffd92f", edgecolor="k", lw=0.5, zorder=5,
-                   label="Calendar-Month $P_{90,m}$ Anomaly" if i == 0 else None)
-        for xi, nev in zip(x, s["N_Events_Fixed"]):
-            a1.text(xi, 1.06, f"{int(nev)}", ha="center", va="bottom", fontsize=6.0, color="white", rotation=90, fontweight="bold")
+        s_gcm = cop[(cop["Scenario"] == sc) & (cop["GCM"].isin(top5))].set_index("GCM").reindex(top5)
+        s_pool = cop[(cop["Scenario"] == sc) & (cop["GCM"] == "ENSEMBLE")].iloc[0]
+        e_row = ens_c.loc[sc]
 
+        vals = list(s_gcm["RP_Fixed_yr"].values) + [e_row["RP_Fixed_Median_5GCM"], s_pool["RP_Fixed_yr"]]
+        lo_arr = list(np.clip(s_gcm["RP_Fixed_yr"] - s_gcm["CI_Block_Lo"], 0, None).values) + [
+            max(e_row["RP_Fixed_Median_5GCM"] - e_row["RP_Fixed_Q25_5GCM"], 0),
+            max(s_pool["RP_Fixed_yr"] - s_pool["CI_Block_Lo"], 0),
+        ]
+        hi_arr = list(np.clip(s_gcm["RP_Fixed_yr"] * 0 + s_gcm["CI_Block_Hi"] - s_gcm["RP_Fixed_yr"], 0, None).values) + [
+            max(e_row["RP_Fixed_Q75_5GCM"] - e_row["RP_Fixed_Median_5GCM"], 0),
+            max(s_pool["CI_Block_Hi"] - s_pool["RP_Fixed_yr"], 0),
+        ]
+        par_vals = list(s_gcm["RP_Parametric_Copula_yr"].values) + [e_row["RP_Param_Median_5GCM"], s_pool["RP_Parametric_Copula_yr"]]
+        cm_vals = list(s_gcm["RP_CalMonth_yr"].values) + [e_row["RP_CalMonth_Median_5GCM"], s_pool["RP_CalMonth_yr"]]
+
+        x = np.arange(len(order)) + (i - 1) * w
+        a1.bar(x, vals, w, yerr=[lo_arr, hi_arr], capsize=2.0, color=SCEN_COLOR[sc], edgecolor="k", lw=0.4,
+               label=f"{SCEN_LABEL[sc]} (Fixed $P_{{90}}$ = 33.49$^\\circ$C)")
+        a1.scatter(x, par_vals, marker="o", s=20, color="#00ffff", edgecolor="k", lw=0.5, zorder=6,
+                   label="Parametric Copula Eq. (6)" if i == 0 else None)
+        a1.scatter(x, cm_vals, marker="D", s=20, color="#ffd92f", edgecolor="k", lw=0.5, zorder=5,
+                   label="Deseasonalized $P_{90,m}$" if i == 0 else None)
+
+    a1.axvline(4.5, color="#444444", ls=":", lw=0.9)
     a1.set_xticks(np.arange(len(order)))
-    a1.set_xticklabels(order, rotation=22, ha="right", fontsize=7.8)
+    a1.set_xticklabels(order, rotation=24, ha="right", fontsize=7.5)
     a1.set_yscale("log")
     a1.set_ylim(1.0, 38.0)
     a1.set_ylabel("Compound Hot-Dry Return Period (Years, Log Scale)")
-    a1.set_title("(a) Compound Return Periods (Unanimous 5/5 GCM Shortening)\n12-Mo Block-Bootstrap 95% CI; Circles = Parametric; Diamonds = $P_{90,m}$", fontweight="bold", fontsize=8.6)
-    a1.legend(fontsize=6.6, loc="upper left", framealpha=0.93)
+    a1.set_title("(a) Compound Return Periods (Unanimous 5/5 GCM Shortening)\nGCM 12-Mo Block 95% CI; Median Shows IQR; Pooled = Sensitivity", fontweight="bold", fontsize=8.4)
+    a1.legend(fontsize=6.3, loc="upper left", framealpha=0.93)
 
     sel_gcm = sel[sel["GCM"] != "ENSEMBLE"].copy()
     sel_gcm["N"] = sel_gcm["Scenario"].map({"historical": 343, "ssp245": 1027, "ssp585": 1027})
@@ -260,10 +273,11 @@ def plot_figure_4(cfg, tab_dir, fig_dir):
     a2.set_ylabel("Sample-Normalized Mean AIC / $N$ (Lower = Better Fit)")
     a2.set_xlabel("Parametric Copula Family")
     a2.tick_params(axis="x", rotation=18)
-    a2.set_title("(b) Sample-Normalized Goodness-of-Fit (AIC / $N$)\nConfirming Upper-Tail Gumbel & Joe Dominance", fontweight="bold", fontsize=8.8)
+    a2.set_title("(b) Sample-Normalized Copula Fit (AIC / $N$)\nUpper-Tail Gumbel & Joe Lead Across GCMs", fontweight="bold", fontsize=8.6)
 
     mk_piv = mk_tr.pivot_table(index=["Scenario", "From_State"], columns="To_State", values="Probability", aggfunc="mean")
-    mk_sd = mk_tr.pivot_table(index=["Scenario", "From_State"], columns="To_State", values="Probability", aggfunc="std")
+    mk_lo = mk_tr.pivot_table(index=["Scenario", "From_State"], columns="To_State", values="CI_Lower", aggfunc="mean")
+    mk_hi = mk_tr.pivot_table(index=["Scenario", "From_State"], columns="To_State", values="CI_Upper", aggfunc="mean")
     trans_types = [
         ("Normal", "Severe", "Normal -> Severe\n(x10 Scaled)"),
         ("Normal", "ModSev", "Normal -> Mod/Sev\n(x5 Scaled)"),
@@ -272,24 +286,30 @@ def plot_figure_4(cfg, tab_dir, fig_dir):
     ]
     x_t = np.arange(len(trans_types))
     for i, sc in enumerate(["historical", "ssp245", "ssp585"]):
-        vals_t, sds_t = [], []
+        vals_t, lo_t, hi_t = [], [], []
         for fr, to, _ in trans_types:
             if to == "ModSev":
-                sub_g = mk_tr[(mk_tr["Scenario"] == sc) & (mk_tr["From_State"] == "Normal") & (mk_tr["To_State"].isin(["Moderate", "Severe"]))].groupby("GCM")["Probability"].sum()
-                vals_t.append(sub_g.mean() * 5.0)
-                sds_t.append(sub_g.std() * 5.0)
+                sub_g = mk_tr[(mk_tr["Scenario"] == sc) & (mk_tr["From_State"] == "Normal") & (mk_tr["To_State"].isin(["Moderate", "Severe"]))].groupby("GCM")[["Probability", "CI_Lower", "CI_Upper"]].sum()
+                m_v = sub_g["Probability"].mean() * 5.0
+                vals_t.append(m_v)
+                lo_t.append(max(m_v - sub_g["CI_Lower"].mean() * 5.0, 0))
+                hi_t.append(max(sub_g["CI_Upper"].mean() * 5.0 - m_v, 0))
             elif fr == "Normal" and to == "Severe":
-                vals_t.append(mk_piv.loc[(sc, fr), to] * 10.0)
-                sds_t.append(mk_sd.loc[(sc, fr), to] * 10.0)
+                m_v = mk_piv.loc[(sc, fr), to] * 10.0
+                vals_t.append(m_v)
+                lo_t.append(max(m_v - mk_lo.loc[(sc, fr), to] * 10.0, 0))
+                hi_t.append(max(mk_hi.loc[(sc, fr), to] * 10.0 - m_v, 0))
             else:
-                vals_t.append(mk_piv.loc[(sc, fr), to])
-                sds_t.append(mk_sd.loc[(sc, fr), to])
-        a3.bar(x_t + (i - 1) * w, vals_t, w, yerr=sds_t, capsize=2.0, color=SCEN_COLOR[sc], edgecolor="k", lw=0.4, label=SCEN_LABEL[sc])
+                m_v = mk_piv.loc[(sc, fr), to]
+                vals_t.append(m_v)
+                lo_t.append(max(m_v - mk_lo.loc[(sc, fr), to], 0))
+                hi_t.append(max(mk_hi.loc[(sc, fr), to] - m_v, 0))
+        a3.bar(x_t + (i - 1) * w, vals_t, w, yerr=[lo_t, hi_t], capsize=2.0, color=SCEN_COLOR[sc], edgecolor="k", lw=0.4, label=SCEN_LABEL[sc])
 
     a3.set_xticks(x_t)
     a3.set_xticklabels([lbl for _, _, lbl in trans_types], fontsize=6.9)
-    a3.set_ylabel("Transition Probability")
-    a3.set_title("(c) First-Order Markov SPEI-6 State Transitions\n(Onset Point Estimates & Severe State Persistence)", fontweight="bold", fontsize=8.8)
+    a3.set_ylabel("Transition Probability (12-Mo Block 95% CI)")
+    a3.set_title("(c) First-Order Markov SPEI-6 Transitions\n(Circular Moving-Block Bootstrap 95% CIs)", fontweight="bold", fontsize=8.6)
     a3.legend(fontsize=7.0, loc="upper left")
 
     fig.savefig(fig_dir / "Fig5_copula_return_periods.png", dpi=300)
@@ -299,30 +319,45 @@ def plot_figure_4(cfg, tab_dir, fig_dir):
 def plot_figure_5(cfg, tab_dir, fig_dir):
     ml_p = pd.read_csv(tab_dir / "ml_purged_cv_and_persistence.csv")
     sh_p = pd.read_csv(tab_dir / "ml_shap_global_vs_tail.csv")
+    rdg_p = pd.read_csv(tab_dir / "ml_ridge_attribution_shares.csv")
+    z6 = pd.read_csv(tab_dir / "ml_zero_overlap_6mo_forecast.csv")
+    z1 = pd.read_csv(tab_dir / "ml_zero_overlap_spei1_forecast.csv")
     top5 = cfg["cmip6"]["selected_top5"]
 
-    fig, (a1, a2, a3) = plt.subplots(1, 3, figsize=(15.6, 4.8), gridspec_kw={"width_ratios": [1.22, 1.0, 1.05]})
+    fig, (a1, a2, a3) = plt.subplots(1, 3, figsize=(15.8, 5.0), gridspec_kw={"width_ratios": [1.3, 0.95, 1.08]})
     w = 0.25
-    for i, sc in enumerate(["historical", "ssp245", "ssp585"]):
-        s = ml_p[ml_p["Scenario"] == sc].set_index("GCM").reindex(top5)
-        x = np.arange(len(top5)) + (i - 1) * w
-        a1.bar(x, s["ModelA_XGB_R2_cv"], w, color=SCEN_COLOR[sc], edgecolor="k", lw=0.4,
-               label=f"Regularized XGBoost: {SCEN_LABEL[sc]}")
-        a1.scatter(x, s["ModelA_Ridge_R2_cv"], marker="*", s=46, color="#00ffff", edgecolor="k", lw=0.5, zorder=7,
-                   label="Regularized Ridge (Linear Benchmark)" if i == 0 else None)
-        a1.scatter(x, s["ModelA_RF_R2_cv"], marker="s", s=18, color="#984ea3", edgecolor="k", lw=0.4, zorder=6,
-                   label="Random Forest Benchmark" if i == 0 else None)
-        a1.scatter(x, s["Persistence_R2"], marker="o", s=22, color="#ffd92f", edgecolor="k", lw=0.5, zorder=5,
-                   label=r"Naive Persistence ($\hat{y}_t = \mathrm{SPEI6}_{t-1}$)" if i == 0 else None)
+    # Panel (a): Operational 1-mo Model A across 5 GCMs + Ensemble summary of Model B & Zero-Overlap SPEI-1/6mo
+    x_labels = ["Hist\nMod-A", "SSP2\nMod-A", "SSP5\nMod-A", "Hist\nMod-B", "SSP2\nMod-B", "SSP5\nMod-B", "SSP5\nSPEI-1\n(0-ovlp)", "SSP5\n6-mo\n(0-ovlp)"]
+    ens_m = ml_p.groupby("Scenario").mean(numeric_only=True)
+    z1_m = z1.groupby("Scenario").mean(numeric_only=True)
+    z6_m = z6.groupby("Scenario").mean(numeric_only=True)
 
-    tr_mean = ml_p["ModelA_XGB_Train_R2"].mean()
-    a1.axhline(tr_mean, color="k", ls="--", lw=1.0, label=f"Regularized XGB Train $R^2$ ({tr_mean:.3f})")
-    a1.set_xticks(np.arange(len(top5)))
-    a1.set_xticklabels(top5, rotation=22, ha="right", fontsize=7.8)
-    a1.set_ylabel("Out-of-Sample $R^2$ (1-Month-Ahead SPEI-6)")
-    a1.set_ylim(0.35, 1.08)
-    a1.set_title("(a) 5-Fold Purged Temporal CV Multi-Model Benchmark\n(6-Month Purge Buffer; Ridge, XGBoost, RF vs. Persistence)", fontweight="bold", fontsize=8.6)
-    a1.legend(fontsize=6.3, loc="upper left", ncol=2, framealpha=0.93)
+    ridge_v = [ens_m.loc["historical", "ModelA_Ridge_R2_cv"], ens_m.loc["ssp245", "ModelA_Ridge_R2_cv"], ens_m.loc["ssp585", "ModelA_Ridge_R2_cv"],
+               ens_m.loc["historical", "ModelB_Ridge_R2_cv"], ens_m.loc["ssp245", "ModelB_Ridge_R2_cv"], ens_m.loc["ssp585", "ModelB_Ridge_R2_cv"],
+               z1_m.loc["ssp585", "Ridge_R2_cv"], z6_m.loc["ssp585", "Ridge_R2_cv"]]
+    xgb_v = [ens_m.loc["historical", "ModelA_XGB_R2_cv"], ens_m.loc["ssp245", "ModelA_XGB_R2_cv"], ens_m.loc["ssp585", "ModelA_XGB_R2_cv"],
+             ens_m.loc["historical", "ModelB_XGB_R2_cv"], ens_m.loc["ssp245", "ModelB_XGB_R2_cv"], ens_m.loc["ssp585", "ModelB_XGB_R2_cv"],
+             z1_m.loc["ssp585", "XGB_R2_cv"], z6_m.loc["ssp585", "XGB_R2_cv"]]
+    rf_v = [ens_m.loc["historical", "ModelA_RF_R2_cv"], ens_m.loc["ssp245", "ModelA_RF_R2_cv"], ens_m.loc["ssp585", "ModelA_RF_R2_cv"],
+            ens_m.loc["historical", "ModelB_RF_R2_cv"], ens_m.loc["ssp245", "ModelB_RF_R2_cv"], ens_m.loc["ssp585", "ModelB_RF_R2_cv"],
+            z1_m.loc["ssp585", "RF_R2_cv"], z6_m.loc["ssp585", "RF_R2_cv"]]
+    pers_v = [ens_m.loc["historical", "Persistence_R2"], ens_m.loc["ssp245", "Persistence_R2"], ens_m.loc["ssp585", "Persistence_R2"],
+              np.nan, np.nan, np.nan, z1_m.loc["ssp585", "Persistence1mo_R2"], z6_m.loc["ssp585", "Persistence6mo_R2"]]
+
+    x_a = np.arange(len(x_labels))
+    a1.bar(x_a - w, ridge_v, w, color="#1f77b4", edgecolor="k", lw=0.4, label="Regularized Ridge")
+    a1.bar(x_a, xgb_v, w, color="#ff7f0e", edgecolor="k", lw=0.4, label="Regularized XGBoost")
+    a1.bar(x_a + w, rf_v, w, color="#984ea3", edgecolor="k", lw=0.4, label="Random Forest")
+    a1.scatter(x_a, pers_v, marker="o", s=30, color="#ffd92f", edgecolor="k", lw=0.6, zorder=6, label="Persistence Baseline")
+    a1.axhline(0.0, color="k", lw=0.7)
+    a1.axvline(2.5, color="#555555", ls=":", lw=0.9)
+    a1.axvline(5.5, color="#555555", ls="--", lw=0.9)
+    a1.set_xticks(x_a)
+    a1.set_xticklabels(x_labels, fontsize=6.9)
+    a1.set_ylabel("Pooled Out-of-Sample $R^2$ (5-Fold Purged CV)")
+    a1.set_ylim(-0.98, 0.92)
+    a1.set_title("(a) Operational 1-Mo (Mod-A/B) vs. Zero-Overlap Skill\n(5-Mo Memory Overlap vs. Strict 0-Overlap SPEI-1 & 6-Mo)", fontweight="bold", fontsize=8.4)
+    a1.legend(fontsize=6.5, loc="lower left", ncol=2, framealpha=0.93)
 
     piv_ma = sh_p[sh_p["Model_Config"] == "ModelA_Autoreg"].pivot_table(
         index="Variable", columns="Scenario", values="SHAP_Share_Global", aggfunc="mean"
@@ -332,31 +367,30 @@ def plot_figure_5(cfg, tab_dir, fig_dir):
         a2.barh(y_ma + (i - 1) * w, piv_ma[sc], w, color=SCEN_COLOR[sc], edgecolor="k", lw=0.4, label=SCEN_LABEL[sc])
     a2.set_yticks(y_ma)
     a2.set_yticklabels(piv_ma.index, fontsize=8.0)
-    a2.set_xlabel("Share of Total Out-of-Sample Mean $|$SHAP$|$ (%)")
-    a2.set_title("(b) Model A (Autoregressive Forecast) Attribution\nLagged State Memory vs. Meteorological Forcing", fontweight="bold", fontsize=8.8)
+    a2.set_xlabel("Share of Out-of-Sample Mean $|$SHAP$|$ (%)")
+    a2.set_title("(b) Model A Predictive Attribution\nAntecedent SPEI-6 Memory vs. Met Lags", fontweight="bold", fontsize=8.6)
     a2.legend(fontsize=6.8, loc="lower right")
 
     mb_all = sh_p[sh_p["Model_Config"] == "ModelB_MetOnly"]
-    sub_mb = mb_all.groupby("Variable")[
-        ["SHAP_Share_Global", "SHAP_Share_Tail_le_m1p0", "SHAP_Share_Tail_le_m1p5"]
-    ].mean().sort_values("SHAP_Share_Global") * 100.0
+    sub_mb = mb_all.groupby("Variable")[["SHAP_Share_Global", "SHAP_Share_Tail_le_m1p5"]].mean().sort_values("SHAP_Share_Global") * 100.0
+    rdg_mb = rdg_p[rdg_p["Model_Config"] == "ModelB_MetOnly"].groupby("Variable")["Ridge_StdCoef_Share"].mean().reindex(sub_mb.index) * 100.0
     y_mb = np.arange(len(sub_mb))
     h_mb = 0.25
-    a3.barh(y_mb - h_mb, sub_mb["SHAP_Share_Global"], h_mb, color="#3182bd", edgecolor="k", lw=0.4, label="3-Scenario Global Mean")
-    a3.barh(y_mb, sub_mb["SHAP_Share_Tail_le_m1p0"], h_mb, color="#fc8d59", edgecolor="k", lw=0.4, label=r"Moderate Tail ($\mathrm{SPEI6} \leq -1.0$)")
-    a3.barh(y_mb + h_mb, sub_mb["SHAP_Share_Tail_le_m1p5"], h_mb, color="#d62728", edgecolor="k", lw=0.4, label=r"Severe Tail ($\mathrm{SPEI6} \leq -1.5$)")
+    a3.barh(y_mb - h_mb, sub_mb["SHAP_Share_Global"], h_mb, color="#3182bd", edgecolor="k", lw=0.4, label="XGB TreeSHAP Global")
+    a3.barh(y_mb, sub_mb["SHAP_Share_Tail_le_m1p5"], h_mb, color="#d62728", edgecolor="k", lw=0.4, label=r"XGB TreeSHAP Tail ($\leq -1.5$)")
+    a3.barh(y_mb + h_mb, rdg_mb, h_mb, color="#2ca02c", edgecolor="k", lw=0.4, label="Ridge Std-Coef Share")
     for yi, var_name in enumerate(sub_mb.index):
         if var_name in ("Precipitation", "Tmax", "PET"):
             vg = sub_mb.loc[var_name, "SHAP_Share_Global"]
             vt = sub_mb.loc[var_name, "SHAP_Share_Tail_le_m1p5"]
-            a3.text(vg + 0.6, yi - h_mb, f"{vg:.1f}%", va="center", fontsize=6.5, color="#1f4e78", fontweight="bold")
-            a3.text(vt + 0.6, yi + h_mb, f"{vt:.1f}%", va="center", fontsize=6.5, color="#99000d", fontweight="bold")
+            a3.text(vg + 0.6, yi - h_mb, f"{vg:.1f}%", va="center", fontsize=6.4, color="#1f4e78", fontweight="bold")
+            a3.text(vt + 0.6, yi, f"{vt:.1f}%", va="center", fontsize=6.4, color="#99000d", fontweight="bold")
     a3.set_xlim(0, 56.0)
     a3.set_yticks(y_mb)
     a3.set_yticklabels(sub_mb.index, fontsize=8.0)
-    a3.set_xlabel("Meteorological Driver Attribution Share (%)")
-    a3.set_title(r"(c) Model B (Non-Tautological Met Drivers Only)" + "\n" + r"Consistent Thermal Surge Inside Severe Drought Tail", fontweight="bold", fontsize=8.8)
-    a3.legend(fontsize=6.8, loc="lower right", framealpha=0.93)
+    a3.set_xlabel("Meteorological Predictive Attribution Share (%)")
+    a3.set_title("(c) Model B Predictive Attribution Robustness\nXGBoost TreeSHAP (Global/Tail) vs. Ridge Weights", fontweight="bold", fontsize=8.6)
+    a3.legend(fontsize=6.5, loc="lower right", framealpha=0.93)
 
     fig.savefig(fig_dir / "Fig6_ml_shap.png", dpi=300)
     plt.close(fig)
@@ -371,7 +405,7 @@ def main():
 
     ensure_figure_1(fig_dir)
     plot_figure_2(cfg, tab_dir, fig_dir)
-    if (idx_dir / "ERA5_daily.csv").exists():
+    if (idx_dir / "ERA5_monthly_indices.csv").exists():
         plot_figure_3(cfg, tab_dir, idx_dir, fig_dir)
     else:
         print("Skipping Fig4_spei6_timeseries (run calc_indices.py first to populate outputs/indices/).")

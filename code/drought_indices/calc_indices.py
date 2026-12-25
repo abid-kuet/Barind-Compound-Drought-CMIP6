@@ -80,12 +80,19 @@ def fit_month_dist(cal_vals, dist_type):
             return None
         a, _, b = stats.gamma.fit(pos, floc=0)
         q0 = float((cal_vals == 0).mean())
-        return {'dist': 'gamma', 'a': a, 'b': b, 'q0': q0}
+        return {'dist': 'gamma', 'fit_method': 'gamma_mle', 'a': a, 'b': b, 'q0': q0}
     if dist_type == 'fisk':
         par = fit_fisk_pwm(cal_vals)
         if par is not None:
+            par['fit_method'] = 'fisk_pwm'
             return par
-    return {'dist': 'norm', 'mu': float(cal_vals.mean()), 'sd': float(cal_vals.std(ddof=1))}
+        try:
+            c, loc, scale = stats.fisk.fit(cal_vals)
+            if np.isfinite(c) and np.isfinite(loc) and np.isfinite(scale) and c > 0.5 and scale > 0 and loc < cal_vals.min():
+                return {'dist': 'fisk', 'fit_method': 'fisk_mle', 'c': float(c), 'loc': float(loc), 'scale': float(scale)}
+        except Exception:
+            pass
+    return {'dist': 'norm', 'fit_method': 'norm_fallback', 'mu': float(cal_vals.mean()), 'sd': float(cal_vals.std(ddof=1))}
 
 
 def eval_standardized_index(series, params):
@@ -124,9 +131,10 @@ def compute_rdi_series(monthly_df, cal_start, cal_end, scale=6, fitted=None):
 
 def add_drought_indices(monthly_df, cal_start, cal_end, scales, fitted=None, rdi_fitted=None):
     out = monthly_df.copy()
+    all_scales = sorted(set([1] + list(scales)))
     if fitted is None:
         fitted = {}
-        for s in scales:
+        for s in all_scales:
             p_r = monthly_df['Precipitation'].rolling(s).sum()
             wb_r = monthly_df['WaterBalance'].rolling(s).sum()
             spi_p, spei_p = [], []
@@ -137,7 +145,7 @@ def add_drought_indices(monthly_df, cal_start, cal_end, scales, fitted=None, rdi
                 spei_p.append(fit_month_dist(cwb, 'fisk'))
             fitted[s] = {'SPI': spi_p, 'SPEI': spei_p}
 
-    for s in scales:
+    for s in all_scales:
         p_r = monthly_df['Precipitation'].rolling(s).sum()
         wb_r = monthly_df['WaterBalance'].rolling(s).sum()
         spi_s = pd.Series(index=monthly_df.index, dtype=float)
@@ -149,7 +157,10 @@ def add_drought_indices(monthly_df, cal_start, cal_end, scales, fitted=None, rdi
         out[f'SPI_{s}'] = spi_s
         out[f'SPEI_{s}'] = spei_s
 
-    out['RDI_6'], rdi_fitted = compute_rdi_series(out, cal_start, cal_end, 6, rdi_fitted)
+    if rdi_fitted is None:
+        rdi_fitted = {}
+    for s in scales:
+        out[f'RDI_{s}'], rdi_fitted[s] = compute_rdi_series(out, cal_start, cal_end, s, rdi_fitted.get(s))
     return out, fitted, rdi_fitted
 
 
@@ -202,15 +213,19 @@ def summarize_window_stats(df_m, df_d):
         'Tmean_mean': float(ann_tm.mean()), 'Tmean_sd': float(ann_tm.std()),
         'DTR_mean': float(ann_dtr.mean()), 'DTR_sd': float(ann_dtr.std()),
         'MarApr_Tmax_mean': float(ma_tx.mean()), 'MarApr_Tmax_sd': float(ma_tx.std()),
-        'HotDays35_MAM_yr': float(hot_mam.mean()),
-        'HotDays35_Ann_yr': float(hot_ann.mean()),
+        'HotDays35_MAM_yr': float(hot_mam.mean()), 'HotDays35_MAM_sd': float(hot_mam.std()),
+        'HotDays35_Ann_yr': float(hot_ann.mean()), 'HotDays35_Ann_sd': float(hot_ann.std()),
         'SPEI3_le_m1p5': float((df_m['SPEI_3'].dropna() <= -1.5).mean() * 100.0),
         'SPEI6_le_m1p0': float((df_m['SPEI_6'].dropna() <= -1.0).mean() * 100.0),
         'SPEI6_le_m1p5': float((df_m['SPEI_6'].dropna() <= -1.5).mean() * 100.0),
         'SPEI6_le_m2p0': float((df_m['SPEI_6'].dropna() <= -2.0).mean() * 100.0),
         'SPEI12_le_m1p5': float((df_m['SPEI_12'].dropna() <= -1.5).mean() * 100.0),
+        'SPI3_le_m1p5': float((df_m['SPI_3'].dropna() <= -1.5).mean() * 100.0),
         'SPI6_le_m1p5': float((df_m['SPI_6'].dropna() <= -1.5).mean() * 100.0),
+        'SPI12_le_m1p5': float((df_m['SPI_12'].dropna() <= -1.5).mean() * 100.0),
+        'RDI3_le_m1p5': float((df_m['RDI_3'].dropna() <= -1.5).mean() * 100.0),
         'RDI6_le_m1p5': float((df_m['RDI_6'].dropna() <= -1.5).mean() * 100.0),
+        'RDI12_le_m1p5': float((df_m['RDI_12'].dropna() <= -1.5).mean() * 100.0),
     }
 
 
@@ -234,8 +249,12 @@ def main():
     era5_d = era5_d[~era5_d.index.duplicated()][['Precipitation', 'Tmax', 'Tmin']]
 
     era5_m = aggregate_daily_to_monthly(era5_d, lat)
-    era5_m, _, _ = add_drought_indices(era5_m, y0, y1, scales)
-    era5_m.to_csv(idx_dir / 'ERA5_daily.csv')
+    era5_m, era5_fitted, _ = add_drought_indices(era5_m, y0, y1, scales)
+    era5_m.to_csv(idx_dir / 'ERA5_monthly_indices.csv')
+    # Remove misleading legacy filename if present
+    legacy_e5 = idx_dir / 'ERA5_daily.csv'
+    if legacy_e5.exists():
+        legacy_e5.unlink()
 
     # Hargreaves-Samani vs daylength-adjusted Thornthwaite sensitivity
     th_pet = thornthwaite_monthly(era5_m['Tmean'], lat)
@@ -247,6 +266,11 @@ def main():
     })
     sens.to_csv(tab_dir / 'pet_sensitivity_monthly.csv')
 
+    fit_audit_rows = []
+    for s in scales:
+        for m_idx, p_dict in enumerate(era5_fitted[s]['SPEI'], start=1):
+            fit_audit_rows.append({'Model': 'ERA5_Ref', 'Scale': s, 'Month': m_idx, 'Dist': p_dict['dist'], 'Fit_Method': p_dict['fit_method']})
+
     for gcm in cfg['cmip6']['candidate_models']:
         hist_d = pd.read_csv(bc_dir / f'{gcm}_historical_BC.csv', parse_dates=['Date']).set_index('Date').sort_index()
         hm = aggregate_daily_to_monthly(hist_d, lat)
@@ -255,12 +279,58 @@ def main():
 
         hm_idx, fitted_par, rdi_par = add_drought_indices(hm_cal, y0, y1, scales)
         hm_idx.to_csv(idx_dir / f'{gcm}_historical_drought_indices.csv')
+        if gcm in cfg['cmip6']['selected_top5']:
+            for s in scales:
+                for m_idx, p_dict in enumerate(fitted_par[s]['SPEI'], start=1):
+                    fit_audit_rows.append({'Model': gcm, 'Scale': s, 'Month': m_idx, 'Dist': p_dict['dist'], 'Fit_Method': p_dict['fit_method']})
 
         for scen in ['ssp245', 'ssp585']:
             fut_d = pd.read_csv(bc_dir / f'{gcm}_{scen}_BC.csv', parse_dates=['Date']).set_index('Date').sort_index()
             fm = aggregate_daily_to_monthly(fut_d, lat)
             fm_idx, _, _ = add_drought_indices(fm, y0, y1, scales, fitted=fitted_par, rdi_fitted=rdi_par)
             fm_idx.to_csv(idx_dir / f'{gcm}_{scen}_drought_indices.csv')
+
+    df_audit = pd.DataFrame(fit_audit_rows)
+    df_audit.to_csv(tab_dir / 'spei_distribution_fit_audit.csv', index=False)
+    print("SPEI Distribution Fit Audit (Top-5 + ERA5, scales 3/6/12):")
+    print(df_audit['Fit_Method'].value_counts().to_string())
+
+    # BMD Wet-Bias Sensitivity Check: scale P by BMD-to-ERA5 mean ratio (1 / 1.222 = 0.818)
+    bmd_scale = 1.0 / 1.222
+    bmd_sens_rows = []
+    for gcm in cfg['cmip6']['selected_top5']:
+        hm = pd.read_csv(idx_dir / f'{gcm}_historical_drought_indices.csv', parse_dates=['Date']).set_index('Date')
+        hm_adj = hm[['Precipitation', 'Tmax', 'Tmin', 'Tmean', 'PET']].copy()
+        hm_adj['Precipitation'] = hm_adj['Precipitation'] * bmd_scale
+        hm_adj['WaterBalance'] = hm_adj['Precipitation'] - hm_adj['PET']
+        hm_adj_idx, adj_fit, adj_rdi = add_drought_indices(hm_adj, y0, y1, [6])
+        bmd_sens_rows.append({
+            'GCM': gcm, 'Scenario': 'historical', 'Window': f'{y0}-{y1}',
+            'SPEI6_ERA5ref_le_m1p5': float((hm['SPEI_6'].dropna() <= -1.5).mean() * 100.0),
+            'SPEI6_BMDadj_le_m1p5': float((hm_adj_idx['SPEI_6'].dropna() <= -1.5).mean() * 100.0),
+            'SPI6_ERA5ref_le_m1p5': float((hm['SPI_6'].dropna() <= -1.5).mean() * 100.0),
+            'SPI6_BMDadj_le_m1p5': float((hm_adj_idx['SPI_6'].dropna() <= -1.5).mean() * 100.0),
+        })
+        for scen in ['ssp245', 'ssp585']:
+            fm = pd.read_csv(idx_dir / f'{gcm}_{scen}_drought_indices.csv', parse_dates=['Date']).set_index('Date')
+            fm_adj = fm[['Precipitation', 'Tmax', 'Tmin', 'Tmean', 'PET']].copy()
+            fm_adj['Precipitation'] = fm_adj['Precipitation'] * bmd_scale
+            fm_adj['WaterBalance'] = fm_adj['Precipitation'] - fm_adj['PET']
+            fm_adj_idx, _, _ = add_drought_indices(fm_adj, y0, y1, [6], fitted=adj_fit, rdi_fitted=adj_rdi)
+            for w_label, (w0, w1) in [('2015-2100', cfg['periods']['future_full']), ('2071-2100', cfg['periods']['future_late'])]:
+                s_orig = fm[(fm.index.year >= w0) & (fm.index.year <= w1)]
+                s_adj = fm_adj_idx[(fm_adj_idx.index.year >= w0) & (fm_adj_idx.index.year <= w1)]
+                bmd_sens_rows.append({
+                    'GCM': gcm, 'Scenario': scen, 'Window': w_label,
+                    'SPEI6_ERA5ref_le_m1p5': float((s_orig['SPEI_6'].dropna() <= -1.5).mean() * 100.0),
+                    'SPEI6_BMDadj_le_m1p5': float((s_adj['SPEI_6'].dropna() <= -1.5).mean() * 100.0),
+                    'SPI6_ERA5ref_le_m1p5': float((s_orig['SPI_6'].dropna() <= -1.5).mean() * 100.0),
+                    'SPI6_BMDadj_le_m1p5': float((s_adj['SPI_6'].dropna() <= -1.5).mean() * 100.0),
+                })
+    df_bmd_sens = pd.DataFrame(bmd_sens_rows)
+    df_bmd_sens.to_csv(tab_dir / 'era5_vs_bmd_bias_sensitivity.csv', index=False)
+    print("\nBMD Wet-Bias Adjustment Sensitivity (Ensemble Mean % Severe Drought <= -1.5):")
+    print(df_bmd_sens.groupby(['Scenario', 'Window'])[['SPEI6_ERA5ref_le_m1p5', 'SPEI6_BMDadj_le_m1p5', 'SPI6_ERA5ref_le_m1p5', 'SPI6_BMDadj_le_m1p5']].mean().round(2).to_string())
 
     # Build multi-window climate & drought summary across Top-5 ensemble
     summary_rows = []
